@@ -5,6 +5,8 @@
  *  - お気に入り（十八番・キー・練習メモ）
  *  - Gemini：キャラ別セリフ生成 + Gemini TTS 音声合成
  *  - GPS（逆ジオコーディング）→ Gemini選曲 → YouTube検索
+ *  - 規約同意（注意事項・免責・自己責任・当事者間解決）
+ *  - 指定会員（家族・友人）だけへのマイリスト公開／共有リンク
  *
  *  スクリプトプロパティ:
  *    GEMINI_API_KEY   (必須)
@@ -21,14 +23,24 @@
 
 const APP_NAME = 'UTAGE';
 // サーバー側のバージョン：Code.gs を直したら上げて「新バージョン」で再デプロイ
-const APP_VERSION = '1.4.0';
-const APP_UPDATED = '2026-10-25';
-const SHEETS = { USERS: 'users', FAVS: 'favorites' };
+const APP_VERSION = '1.5.0';
+const APP_UPDATED = '2026-11-05';
+// 規約の版：文面を大きく変えたら日付を上げる（既存会員にも再同意を求める）
+const TERMS_VERSION = '2026-11-05';
+const SHEETS = { USERS: 'users', FAVS: 'favorites', SHARES: 'shares' };
 const USER_COLS = ['email', 'passwordHash', 'salt', 'status', 'mustReset', 'nickname', 'character',
-  'failCount', 'lockedUntil', 'createdAt', 'updatedAt', 'lastLoginAt'];
-const FAV_COLS = ['id', 'email', 'videoId', 'title', 'artist', 'keyShift', 'memo', 'isOhako', 'createdAt', 'updatedAt'];
+  'failCount', 'lockedUntil', 'createdAt', 'updatedAt', 'lastLoginAt', 'shareKey', 'termsVersion', 'agreedAt'];
+const FAV_COLS = ['id', 'email', 'videoId', 'title', 'artist', 'keyShift', 'memo', 'isOhako', 'createdAt', 'updatedAt', 'isPublic'];
+// 公開先（家族・友人）：ownerEmail が memberEmail に自分の公開曲を見せる
+const SHARE_COLS = ['id', 'ownerEmail', 'memberEmail', 'label', 'relation', 'enabled', 'createdAt', 'updatedAt'];
 // 文字列として保持したい列（数値・指数表記への自動変換を防ぐ）
-const TEXT_COLS = { users: ['email', 'passwordHash', 'salt'], favorites: ['id', 'email', 'videoId'] };
+const TEXT_COLS = {
+  users: ['email', 'passwordHash', 'salt', 'shareKey', 'termsVersion'],
+  favorites: ['id', 'email', 'videoId'],
+  shares: ['id', 'ownerEmail', 'memberEmail']
+};
+const MAX_MEMBERS = 30;
+const RELATIONS = { family: '家族', friend: '友人', other: 'その他' };
 
 const SESSION_TTL = 21600;   // 6時間（アクセスごとに延長）
 const MAX_FAIL = 5;
@@ -97,7 +109,15 @@ function doPost(e) {
     resolveVideos: resolveVideos_,
     addSongsToMylist: addSongsToMylist_,
     tabiPlace: tabiPlace_,
-    tabiLine: tabiLine_
+    tabiLine: tabiLine_,
+    agreeTerms: agreeTerms_,
+    listShareMembers: listShareMembers_,
+    saveShareMember: saveShareMember_,
+    deleteShareMember: deleteShareMember_,
+    setFavoritesPublic: setFavoritesPublic_,
+    listSharedWithMe: listSharedWithMe_,
+    getSharedSong: getSharedSong_,
+    getSharedList: getSharedList_
   };
 
   try {
@@ -106,6 +126,9 @@ function doPost(e) {
     const sess = requireSession_(req.token);
     if (sess.mustReset && ['setPassword', 'logout', 'me'].indexOf(action) === -1) {
       throw appError_('先に新しいパスワードを設定してください', 'NEED_RESET');
+    }
+    if (sess.needTerms && ['agreeTerms', 'setPassword', 'logout', 'me'].indexOf(action) === -1) {
+      throw appError_('利用規約への同意が必要です', 'NEED_TERMS');
     }
     return json_(PRIVATE[action](req, sess));
   } catch (err) {
@@ -129,6 +152,7 @@ function register_(req) {
   const nickname = String(req.nickname || '').trim().slice(0, 20);
   if (!isEmail_(email)) throw appError_('メールアドレスの形式が正しくありません');
   if (!nickname) throw appError_('ニックネームを入力してください');
+  if (!agreeOk_(req.agree)) throw appError_('注意事項・免責事項・自己責任・当事者間での問題解決のすべてに同意してください');
 
   const lock = LockService.getScriptLock();
   lock.waitLock(10000);
@@ -145,14 +169,16 @@ function register_(req) {
     if (f.user) {
       Object.assign(f.user, {
         passwordHash: hash_(temp, salt), salt: salt, nickname: nickname, mustReset: true,
-        failCount: 0, lockedUntil: '', updatedAt: now
+        failCount: 0, lockedUntil: '', updatedAt: now,
+        termsVersion: TERMS_VERSION, agreedAt: now, shareKey: f.user.shareKey || newShareKey_()
       });
       writeUser_(f.sh, f.rowNum, f.user);
     } else {
       const user = {
         email: email, passwordHash: hash_(temp, salt), salt: salt, status: STATUS.TEMP, mustReset: true,
         nickname: nickname, character: 'mama', failCount: 0, lockedUntil: '',
-        createdAt: now, updatedAt: now, lastLoginAt: ''
+        createdAt: now, updatedAt: now, lastLoginAt: '',
+        shareKey: newShareKey_(), termsVersion: TERMS_VERSION, agreedAt: now
       };
       f.sh.appendRow(toRow_(USER_COLS, user));
     }
@@ -199,11 +225,13 @@ function login_(req) {
     u.failCount = 0;
     u.lockedUntil = '';
     u.lastLoginAt = now;
+    if (!u.shareKey) u.shareKey = newShareKey_();
     writeUser_(f.sh, f.rowNum, u);
 
     const mustReset = u.status === STATUS.TEMP || isTrue_(u.mustReset);
-    const token = createSession_(u, mustReset);
-    return { ok: true, token: token, mustReset: mustReset, profile: profile_(u) };
+    const needTerms = String(u.termsVersion || '') !== TERMS_VERSION;
+    const token = createSession_(u, mustReset, needTerms);
+    return { ok: true, token: token, mustReset: mustReset, needTerms: needTerms, profile: profile_(u) };
   } finally {
     lock.releaseLock();
   }
@@ -254,13 +282,41 @@ function setPassword_(req, sess) {
     lock.releaseLock();
   }
   updateSession_(sess, { mustReset: false });
-  return { ok: true, profile: profile_(u) };
+  return { ok: true, profile: profile_(u), needTerms: !!sess.needTerms };
 }
 
 function me_(req, sess) {
   const f = findUser_(sess.email);
   if (!f.user) throw appError_('ユーザーが見つかりません', 'SESSION_EXPIRED');
-  return { ok: true, profile: profile_(f.user), mustReset: !!sess.mustReset };
+  const needTerms = String(f.user.termsVersion || '') !== TERMS_VERSION;
+  if (needTerms !== !!sess.needTerms) updateSession_(sess, { needTerms: needTerms });
+  return { ok: true, profile: profile_(f.user), mustReset: !!sess.mustReset, needTerms: needTerms };
+}
+
+/** 規約への同意（既存会員の再同意用） */
+function agreeTerms_(req, sess) {
+  if (!agreeOk_(req.agree)) throw appError_('すべての項目にチェックしてください');
+  const lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  let u;
+  try {
+    const f = findUser_(sess.email);
+    if (!f.user) throw appError_('ユーザーが見つかりません', 'SESSION_EXPIRED');
+    u = f.user;
+    u.termsVersion = TERMS_VERSION;
+    u.agreedAt = new Date();
+    if (!u.shareKey) u.shareKey = newShareKey_();
+    u.updatedAt = new Date();
+    writeUser_(f.sh, f.rowNum, u);
+  } finally {
+    lock.releaseLock();
+  }
+  updateSession_(sess, { needTerms: false });
+  return { ok: true, profile: profile_(u) };
+}
+
+function agreeOk_(a) {
+  return !!a && a.notice === true && a.disclaimer === true && a.selfResponsibility === true && a.parties === true;
 }
 
 function logout_(req, sess) {
@@ -319,6 +375,7 @@ function saveFavorite_(req, sess) {
   const keyShift = Math.max(-12, Math.min(12, Math.round(Number(f.keyShift) || 0)));
   const memo = String(f.memo || '').slice(0, 500);
   const isOhako = !!f.isOhako;
+  const hasPublic = f.isPublic !== undefined && f.isPublic !== null;
 
   const lock = LockService.getScriptLock();
   lock.waitLock(10000);
@@ -332,13 +389,17 @@ function saveFavorite_(req, sess) {
     const now = new Date();
     let obj;
     if (hit) {
-      obj = Object.assign(hit.obj, { videoId: videoId, title: title, artist: artist, keyShift: keyShift, memo: memo, isOhako: isOhako, updatedAt: now });
+      obj = Object.assign(hit.obj, {
+        videoId: videoId, title: title, artist: artist, keyShift: keyShift, memo: memo, isOhako: isOhako,
+        isPublic: hasPublic ? !!f.isPublic : isTrue_(hit.obj.isPublic), updatedAt: now
+      });
       all.sh.getRange(hit.rowNum, 1, 1, FAV_COLS.length).setValues([toRow_(FAV_COLS, obj)]);
     } else {
       if (mine.length >= MAX_FAVS) throw appError_('マイリストは' + MAX_FAVS + '曲までです。不要な曲を削除してください');
       obj = {
         id: Utilities.getUuid(), email: sess.email, videoId: videoId, title: title, artist: artist,
-        keyShift: keyShift, memo: memo, isOhako: isOhako, createdAt: now, updatedAt: now
+        keyShift: keyShift, memo: memo, isOhako: isOhako, createdAt: now, updatedAt: now,
+        isPublic: hasPublic ? !!f.isPublic : false   // 公開はデフォルト非公開
       };
       all.sh.appendRow(toRow_(FAV_COLS, obj));
     }
@@ -369,8 +430,208 @@ function favOut_(o) {
   return {
     id: String(o.id), videoId: String(o.videoId), title: String(o.title || ''), artist: String(o.artist || ''),
     keyShift: Number(o.keyShift) || 0, memo: String(o.memo || ''), isOhako: isTrue_(o.isOhako),
+    isPublic: isTrue_(o.isPublic),
     updatedAt: o.updatedAt ? new Date(o.updatedAt).getTime() : 0
   };
+}
+
+/* ---------------------------------------------------------
+ * 家族・友人への限定公開
+ *  - 公開先（shares）に入れた会員だけが、持ち主の「公開」にした曲を見られる
+ *  - 曲はデフォルト非公開。練習メモは公開しない
+ * ------------------------------------------------------- */
+function shareOut_(o) {
+  return {
+    id: String(o.id), email: normEmail_(o.memberEmail), label: String(o.label || ''),
+    relation: RELATIONS[o.relation] ? String(o.relation) : 'other', enabled: isTrue_(o.enabled)
+  };
+}
+
+function listShareMembers_(req, sess) {
+  const shareKey = ensureShareKey_(sess.email);
+  const all = readAll_(SHEETS.SHARES, SHARE_COLS);
+  const members = all.rows
+    .filter(function (r) { return normEmail_(r.obj.ownerEmail) === sess.email; })
+    .map(function (r) { return shareOut_(r.obj); });
+  return { ok: true, members: members, shareKey: shareKey };
+}
+
+function saveShareMember_(req, sess) {
+  const m = req.member || {};
+  const email = normEmail_(m.email);
+  if (!isEmail_(email)) throw appError_('メールアドレスの形式が正しくありません');
+  if (email === sess.email) throw appError_('自分自身は公開先に追加できません');
+  const label = String(m.label || '').trim().slice(0, 20);
+  const relation = RELATIONS[m.relation] ? m.relation : 'other';
+  const enabled = m.enabled === undefined ? true : !!m.enabled;
+
+  const lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    const all = readAll_(SHEETS.SHARES, SHARE_COLS);
+    const mine = all.rows.filter(function (r) { return normEmail_(r.obj.ownerEmail) === sess.email; });
+    let hit = null;
+    if (m.id) hit = mine.find(function (r) { return String(r.obj.id) === String(m.id); }) || null;
+    const dup = mine.find(function (r) { return normEmail_(r.obj.memberEmail) === email; }) || null;
+    if (!hit && dup) hit = dup;
+    if (hit && dup && hit !== dup) throw appError_('このメールアドレスはすでに公開先にあります');
+
+    const now = new Date();
+    let obj;
+    if (hit) {
+      obj = Object.assign(hit.obj, { memberEmail: email, label: label, relation: relation, enabled: enabled, updatedAt: now });
+      all.sh.getRange(hit.rowNum, 1, 1, SHARE_COLS.length).setValues([toRow_(SHARE_COLS, obj)]);
+    } else {
+      if (mine.length >= MAX_MEMBERS) throw appError_('公開先は' + MAX_MEMBERS + '人までです');
+      obj = {
+        id: Utilities.getUuid(), ownerEmail: sess.email, memberEmail: email, label: label,
+        relation: relation, enabled: enabled, createdAt: now, updatedAt: now
+      };
+      all.sh.appendRow(toRow_(SHARE_COLS, obj));
+    }
+    return { ok: true, member: shareOut_(obj) };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function deleteShareMember_(req, sess) {
+  const id = String(req.id || '');
+  const lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    const all = readAll_(SHEETS.SHARES, SHARE_COLS);
+    const hit = all.rows.find(function (r) {
+      return String(r.obj.id) === id && normEmail_(r.obj.ownerEmail) === sess.email;
+    });
+    if (!hit) throw appError_('対象の公開先が見つかりません');
+    all.sh.deleteRow(hit.rowNum);
+  } finally {
+    lock.releaseLock();
+  }
+  return { ok: true };
+}
+
+/** 曲の公開・非公開をまとめて切り替え（ids を省略して all:true なら全曲） */
+function setFavoritesPublic_(req, sess) {
+  const isPublic = !!req.isPublic;
+  const ids = {};
+  (Array.isArray(req.ids) ? req.ids : []).slice(0, MAX_FAVS).forEach(function (id) { ids[String(id)] = true; });
+  const all = !!req.all;
+  if (!all && !Object.keys(ids).length) throw appError_('対象の曲を選んでください');
+
+  const lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    const t = readAll_(SHEETS.FAVS, FAV_COLS);
+    if (!t.rows.length) return { ok: true, updated: [] };
+    const col = FAV_COLS.indexOf('isPublic') + 1;
+    const values = t.rows.map(function (r) { return [isTrue_(r.obj.isPublic)]; });
+    const updated = [];
+    t.rows.forEach(function (r, i) {
+      if (normEmail_(r.obj.email) !== sess.email) return;
+      if (!all && !ids[String(r.obj.id)]) return;
+      values[i][0] = isPublic;
+      updated.push(String(r.obj.id));
+    });
+    t.sh.getRange(2, col, values.length, 1).setValues(values);
+    return { ok: true, updated: updated, isPublic: isPublic };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/** 自分に公開されている曲（持ち主ごと） */
+function listSharedWithMe_(req, sess) {
+  const shares = readAll_(SHEETS.SHARES, SHARE_COLS).rows
+    .filter(function (r) { return normEmail_(r.obj.memberEmail) === sess.email && isTrue_(r.obj.enabled); });
+  if (!shares.length) return { ok: true, groups: [] };
+  const owners = {};
+  shares.forEach(function (r) { owners[normEmail_(r.obj.ownerEmail)] = true; });
+  const users = usersByEmail_();
+  const favs = readAll_(SHEETS.FAVS, FAV_COLS).rows;
+  const groups = Object.keys(owners).map(function (owner) {
+    const u = users[owner];
+    if (!u || u.status === STATUS.STOP) return null;
+    const songs = favs
+      .filter(function (r) { return normEmail_(r.obj.email) === owner && isTrue_(r.obj.isPublic); })
+      .map(function (r) { return sharedSongOut_(r.obj); })
+      .sort(function (a, b) { return a.isOhako !== b.isOhako ? (a.isOhako ? -1 : 1) : b.updatedAt - a.updatedAt; });
+    return { ownerKey: String(u.shareKey || ''), nickname: String(u.nickname || '会員'), songs: songs };
+  }).filter(Boolean).sort(function (a, b) { return b.songs.length - a.songs.length; });
+  return { ok: true, groups: groups };
+}
+
+/** 共有リンク（曲）を開く */
+function getSharedSong_(req, sess) {
+  const id = String(req.id || '');
+  const NG = 'この曲は見られません（非公開か、公開先に入っていない可能性があります）';
+  const hit = readAll_(SHEETS.FAVS, FAV_COLS).rows.find(function (r) { return String(r.obj.id) === id; });
+  if (!hit) throw appError_(NG);
+  const owner = normEmail_(hit.obj.email);
+  const isMine = owner === sess.email;
+  if (!isMine && !(isTrue_(hit.obj.isPublic) && canView_(owner, sess.email))) throw appError_(NG);
+  const u = usersByEmail_()[owner] || {};
+  return { ok: true, song: sharedSongOut_(hit.obj), nickname: String(u.nickname || '会員'), isMine: isMine };
+}
+
+/** 共有リンク（公開中の曲リスト）を開く */
+function getSharedList_(req, sess) {
+  const key = String(req.key || '');
+  const NG = 'このリストは見られません（公開先に入っていない可能性があります）';
+  if (!/^[\w-]{8,64}$/.test(key)) throw appError_(NG);
+  const users = usersByEmail_();
+  const owner = Object.keys(users).find(function (e) { return String(users[e].shareKey || '') === key; });
+  if (!owner || users[owner].status === STATUS.STOP) throw appError_(NG);
+  const isMine = owner === sess.email;
+  if (!isMine && !canView_(owner, sess.email)) throw appError_(NG);
+  const songs = readAll_(SHEETS.FAVS, FAV_COLS).rows
+    .filter(function (r) { return normEmail_(r.obj.email) === owner && isTrue_(r.obj.isPublic); })
+    .map(function (r) { return sharedSongOut_(r.obj); });
+  return { ok: true, ownerKey: key, nickname: String(users[owner].nickname || '会員'), songs: songs, isMine: isMine };
+}
+
+function canView_(ownerEmail, viewerEmail) {
+  return readAll_(SHEETS.SHARES, SHARE_COLS).rows.some(function (r) {
+    return normEmail_(r.obj.ownerEmail) === ownerEmail && normEmail_(r.obj.memberEmail) === viewerEmail && isTrue_(r.obj.enabled);
+  });
+}
+
+function sharedSongOut_(o) {
+  // 練習メモは本人だけのもの。公開しない
+  return {
+    id: String(o.id), videoId: String(o.videoId), title: String(o.title || ''), artist: String(o.artist || ''),
+    keyShift: Number(o.keyShift) || 0, isOhako: isTrue_(o.isOhako),
+    updatedAt: o.updatedAt ? new Date(o.updatedAt).getTime() : 0
+  };
+}
+
+function usersByEmail_() {
+  const map = {};
+  readAll_(SHEETS.USERS, USER_COLS).rows.forEach(function (r) { map[normEmail_(r.obj.email)] = r.obj; });
+  return map;
+}
+
+function ensureShareKey_(email) {
+  const f = findUser_(email);
+  if (!f.user) throw appError_('ユーザーが見つかりません', 'SESSION_EXPIRED');
+  if (f.user.shareKey) return String(f.user.shareKey);
+  const lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    const g = findUser_(email);
+    if (!g.user.shareKey) {
+      g.user.shareKey = newShareKey_();
+      writeUser_(g.sh, g.rowNum, g.user);
+    }
+    return String(g.user.shareKey);
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function newShareKey_() {
+  return Utilities.getUuid().replace(/-/g, '').slice(0, 20);
 }
 
 /* ---------------------------------------------------------
@@ -430,7 +691,8 @@ function buildLine_(ch, scene, req, nickname) {
 
   const sys = 'あなたはカラオケアプリ「UTAGE」の案内役キャラクター「' + p.name + '」です。\n'
     + '人物設定：' + p.persona + '\n'
-    + '出力ルール：セリフの本文だけを出力する。かっこ書き・ト書き・絵文字・記号の装飾・改行・前置きは書かない。音声で読み上げられるので自然な話し言葉にする。';
+    + '出力ルール：セリフの本文だけを出力する。かっこ書き・ト書き・絵文字・記号の装飾・改行・前置きは書かない。'
+    + '「〜で読み上げてください」「〜として話します」「セリフ：」のような話し方の指示やラベルは絶対に書かない。音声で読み上げられるので自然な話し言葉にする。';
   const user = [task, songTxt, keyTxt, memoTxt].filter(String).join('\n');
   return cleanLine_(geminiText_(sys, user, { temperature: 1.0 }));
 }
@@ -499,7 +761,7 @@ function suggestByLocation_(req, sess) {
     + 'area：「横浜・みなとみらい周辺」程度の大まかな地名（番地や建物名は書かない）\n'
     + 'scene：推定した環境（例：海沿い）\n'
     + 'mood：その場のムードを一言で\n'
-    + 'comment：キャラクターの口調で、場所の雰囲気に触れながら選曲を紹介するセリフ（70文字以内、読み上げ用、絵文字なし）\n'
+    + 'comment：キャラクターの口調で、場所の雰囲気に触れながら選曲を紹介するセリフ（70文字以内、読み上げ用、絵文字なし、話し方の指示文は入れない）\n'
     + 'songs[].year：発売年（西暦の数値）\n'
     + 'songs[].vocal：「女性」「男性」「デュエット」「グループ」のいずれか\n'
     + 'songs[].reason：その曲を選んだ理由（30文字以内）';
@@ -603,7 +865,8 @@ function tabiLine_(req, sess) {
   const sys = 'あなたはカラオケアプリ「UTAGE」の案内役キャラクター「' + p.name + '」です。\n'
     + '人物設定：' + p.persona + '\n'
     + 'いまはカラオケしながら移動する「UTAGE号」の車掌も務めています。\n'
-    + 'セリフは読み上げられるので、かっこ書き・ト書き・絵文字・改行を使わない自然な話し言葉にする。';
+    + 'セリフは読み上げられるので、かっこ書き・ト書き・絵文字・改行を使わない自然な話し言葉にする。'
+    + '「〜で読み上げてください」のような話し方の指示やラベルは書かず、セリフ本文だけにする。';
 
   let out, text = '';
   if (req.kind === 'summary') {
@@ -783,7 +1046,7 @@ function addSongsToMylist_(req, sess) {
       if (count >= MAX_FAVS) { skipped.push({ title: s.title, artist: s.artist, reason: '登録上限' }); return; }
       const obj = {
         id: Utilities.getUuid(), email: sess.email, videoId: s.videoId, title: s.title, artist: s.artist,
-        keyShift: 0, memo: '', isOhako: false, createdAt: now, updatedAt: now
+        keyShift: 0, memo: '', isOhako: false, createdAt: now, updatedAt: now, isPublic: false
       };
       rows.push(toRow_(FAV_COLS, obj));
       added.push(favOut_(obj));
@@ -898,7 +1161,9 @@ function geminiTts_(text, character) {
   const voice = prop_('VOICE_' + String(character).toUpperCase()) || p.voice;
 
   // 話し方の指示文を前置きすると、それごと読み上げられることがあるため本文のみ渡す
-  // （キャラの声の違いは voiceName で出す）
+  // （キャラの声の違いは voiceName で出す）。生成文に紛れた指示文もここで除く
+  text = speechText_(text);
+  if (!text) throw appError_('読み上げる文章がありません');
   const body = {
     contents: [{ parts: [{ text: text }] }],
     generationConfig: {
@@ -953,9 +1218,9 @@ function sendTempPassword_(email, nickname, temp, isReset) {
 /* ---------------------------------------------------------
  * セッション
  * ------------------------------------------------------- */
-function createSession_(user, mustReset) {
+function createSession_(user, mustReset, needTerms) {
   const token = Utilities.getUuid().replace(/-/g, '') + Utilities.getUuid().replace(/-/g, '').slice(0, 16);
-  const sess = { email: normEmail_(user.email), nickname: user.nickname, mustReset: !!mustReset };
+  const sess = { email: normEmail_(user.email), nickname: user.nickname, mustReset: !!mustReset, needTerms: !!needTerms };
   CacheService.getScriptCache().put('sess_' + token, JSON.stringify(sess), SESSION_TTL);
   return token;
 }
@@ -996,6 +1261,14 @@ function sheet_(name, cols) {
     (TEXT_COLS[name] || []).forEach(function (c) {
       const idx = cols.indexOf(c) + 1;
       if (idx > 0) sh.getRange(1, idx, sh.getMaxRows(), 1).setNumberFormat('@');
+    });
+  } else if (sh.getLastColumn() < cols.length) {
+    // 列を追加したバージョンへの自動移行（見出しを足すだけ。既存データはそのまま）
+    const from = sh.getLastColumn() + 1;
+    sh.getRange(1, from, 1, cols.length - from + 1).setValues([cols.slice(from - 1)]).setFontWeight('bold');
+    (TEXT_COLS[name] || []).forEach(function (c) {
+      const idx = cols.indexOf(c) + 1;
+      if (idx >= from) sh.getRange(1, idx, sh.getMaxRows(), 1).setNumberFormat('@');
     });
   }
   return sh;
@@ -1062,13 +1335,38 @@ function clip_(s, n) { return String(s || '').slice(0, n); }
 function prop_(k) { return PropertiesService.getScriptProperties().getProperty(k); }
 
 function cleanLine_(s) {
-  return String(s || '')
-    .replace(/[\r\n]+/g, ' ')
+  return speechText_(String(s || '').replace(/[\r\n]+/g, ' '))
     .replace(/\p{Extended_Pictographic}/gu, '')
     .replace(/[*＊#＃]/g, '')
     .replace(/^[「『"'\s]+|[」』"'\s]+$/g, '')
     .trim()
     .slice(0, 200);
+}
+
+/**
+ * 読み上げ用に、セリフの前後に紛れ込んだ「〜で読み上げてください」「セリフ：」「（明るく）」などの
+ * 指示・ト書きを取り除く。取り除いて空になる場合は元の文を返す。
+ */
+function speechText_(s) {
+  const orig = String(s || '').trim();
+  let t = orig;
+  for (let i = 0; i < 3; i++) {
+    const before = t;
+    t = t
+      .replace(/^(Say|Read|Speak)\b[^:：]{0,60}[:：]\s*/i, '')
+      .replace(/^(セリフ|台詞|ナレーション|アナウンス|本文|読み上げ文|読み上げ用|テキスト|話し手|キャラクター)[^:：]{0,12}[:：]\s*/, '')
+      .replace(/^[（(【\[〈][^）)】\]〉]{0,30}[）)】\]〉]\s*/, '')
+      .replace(/^[^。！？!?「」]{0,60}?(で|として|風に|らしく|ように|口調で|声で|調子で|トーンで|感じで)[^。！？!?「」]{0,15}?(読み上げ|よみあげ|話し|喋っ|しゃべっ|言っ|語っ|アナウンスし|ナレーションし)て(ください|下さい|ほしい|欲しい)[。．、，,:：!！\s]*/, '')
+      .replace(/^[^。！？!?「」]{0,40}?(読み上げ|よみあげ)(ます|てください|て下さい)[。．、，,:：!！\s]*/, '')
+      .replace(/^[「『"']+|[」』"']+$/g, '')
+      .trim();
+    if (t === before) break;
+  }
+  t = t
+    .replace(/[、,]?\s*(と|って)\s*(読み上げ|話し|言っ)て(ください|下さい)[。．!！]?$/, '')
+    .replace(/[（(][^）)]{0,20}[）)]/g, '')
+    .trim();
+  return t || orig;
 }
 
 function decodeHtml_(s) {
@@ -1097,6 +1395,7 @@ function setup() {
   }
   sheet_(SHEETS.USERS, USER_COLS);
   sheet_(SHEETS.FAVS, FAV_COLS);
+  sheet_(SHEETS.SHARES, SHARE_COLS);
   console.log('シート作成完了（' + APP_NAME + ' v' + APP_VERSION + '）');
   checkConfig();
 }
@@ -1111,6 +1410,13 @@ function testGemini() {
   console.log('TEXT: ' + geminiText_('短く答えてください。', 'こんにちは'));
   const a = geminiTts_('いらっしゃい。今夜は何を歌うの？', 'mama');
   console.log('TTS: ' + a.mimeType + ' / base64長 ' + a.data.length);
+}
+
+function testSpeechText() {
+  ['明るい声で読み上げてください：いらっしゃい、今夜は何を歌うの？',
+   'スナックのママとして、優しく話してください。あら、いい選曲ねぇ',
+   'セリフ：Yeah!! 神曲キター！',
+   '（艶っぽく）お疲れさま、よかったわよ'].forEach(function (s) { console.log(s + '  →  ' + speechText_(s)); });
 }
 
 function testGeocode() {

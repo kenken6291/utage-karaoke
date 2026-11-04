@@ -5,13 +5,13 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#2A0E22">
   <!-- 画面のバージョン：更新したら content と下の ?v= をそろえて上げる -->
-  <meta name="app-version" content="1.4.0" data-updated="2026-10-25">
+  <meta name="app-version" content="1.5.0" data-updated="2026-11-05">
   <title>UTAGE — YouTubeカラオケ</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Mochiy+Pop+One&family=Zen+Kaku+Gothic+New:wght@400;500;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css?v=1.4.0">
+  <link rel="stylesheet" href="style.css?v=1.5.0">
 </head>
 <body>
 
@@ -38,6 +38,10 @@
         <button type="button" data-go="view-register">はじめての方（新規登録）</button>
         <button type="button" data-go="view-forgot">パスワードを忘れた</button>
       </div>
+      <div class="auth-links auth-links-sub">
+        <button type="button" data-open-help>使い方</button>
+        <button type="button" data-open-terms>注意事項・免責事項</button>
+      </div>
     </section>
 
     <section id="view-register" class="view" hidden>
@@ -50,7 +54,16 @@
         <label class="field">メールアドレス
           <input type="email" name="email" required autocomplete="email" inputmode="email">
         </label>
-        <button type="submit" class="btn btn-primary w-full">仮パスワードを受け取る</button>
+        <fieldset class="agree">
+          <legend>ご利用前の確認（すべて必須）</legend>
+          <label class="check"><input type="checkbox" data-agree="notice"> 注意事項を読み、守ります</label>
+          <label class="check"><input type="checkbox" data-agree="disclaimer"> 免責事項に同意します</label>
+          <label class="check"><input type="checkbox" data-agree="self"> 自分の判断と責任（自己責任）で利用します</label>
+          <label class="check"><input type="checkbox" data-agree="parties"> 会員どうしのトラブルは当事者間で解決します</label>
+          <label class="check agree-all"><input type="checkbox" data-agree-all> 上のすべてに同意する</label>
+          <button type="button" class="link-btn" data-open-terms>注意事項・免責事項の全文を読む</button>
+        </fieldset>
+        <button type="submit" class="btn btn-primary w-full" disabled>同意して仮パスワードを受け取る</button>
       </form>
       <div class="auth-links"><button type="button" data-go="view-login">ログインに戻る</button></div>
     </section>
@@ -88,6 +101,24 @@
       <div class="auth-links"><button type="button" id="btn-reset-cancel">ログアウト</button></div>
     </section>
 
+    <section id="view-terms" class="view" hidden>
+      <h2 class="view-title">ご利用前の確認</h2>
+      <p class="view-note">注意事項と免責事項を追加しました。内容を確認し、すべてにチェックしてください。</p>
+      <form id="form-terms" class="space-y-4" novalidate>
+        <fieldset class="agree">
+          <legend>ご利用前の確認（すべて必須）</legend>
+          <label class="check"><input type="checkbox" data-agree="notice"> 注意事項を読み、守ります</label>
+          <label class="check"><input type="checkbox" data-agree="disclaimer"> 免責事項に同意します</label>
+          <label class="check"><input type="checkbox" data-agree="self"> 自分の判断と責任（自己責任）で利用します</label>
+          <label class="check"><input type="checkbox" data-agree="parties"> 会員どうしのトラブルは当事者間で解決します</label>
+          <label class="check agree-all"><input type="checkbox" data-agree-all> 上のすべてに同意する</label>
+          <button type="button" class="link-btn" data-open-terms>注意事項・免責事項の全文を読む</button>
+        </fieldset>
+        <button type="submit" class="btn btn-primary w-full" disabled>同意して始める</button>
+      </form>
+      <div class="auth-links"><button type="button" id="btn-terms-cancel">ログアウト</button></div>
+    </section>
+
     <p class="version version-auth" data-version aria-live="polite"></p>
   </div>
 </main>
@@ -113,6 +144,7 @@
         </select>
       </label>
       <span id="nick" class="nick"></span>
+      <button id="btn-help" class="btn btn-sm">使い方</button>
       <button id="btn-logout" class="btn btn-sm btn-ghost">ログアウト</button>
     </div>
   </header>
@@ -240,6 +272,7 @@
       <nav class="tabs" role="tablist" aria-label="メニュー">
         <button class="tab" role="tab" data-tab="search" aria-selected="true">曲さがし</button>
         <button class="tab" role="tab" data-tab="mylist" aria-selected="false">マイリスト</button>
+        <button class="tab" role="tab" data-tab="share" aria-selected="false">共有</button>
         <button class="tab" role="tab" data-tab="mic" aria-selected="false">マイク</button>
         <button class="tab" role="tab" data-tab="outing" aria-selected="false">お出かけ</button>
       </nav>
@@ -284,7 +317,7 @@
             <button type="button" id="btn-yt-search" class="btn">YouTubeで検索</button>
           </div>
           <label class="check"><input id="chk-karaoke" type="checkbox" checked> YouTube検索に「カラオケ」を付ける</label>
-          <p class="hint">マイクボタンで話すと、そのままAIが選曲します（例：「80年代の女性ボーカルで明るい曲」）。年代・ボーカルの指定はAI選曲で使われます。</p>
+          <p class="hint">マイクボタンで話すと、そのままAIが選曲します（例：「80年代の女性ボーカルで明るい曲」）。言葉の間があいても聞き続け、話し終わって3秒ほどで選曲します。すぐ選曲したいときはマイクボタンをもう一度。年代・ボーカルの指定はAI選曲で使われます。</p>
         </form>
 
         <p id="result-head" class="result-head" hidden></p>
@@ -306,6 +339,58 @@
           <span id="fav-count" class="count"></span>
         </div>
         <ul id="fav-list" class="song-list"></ul>
+      </section>
+
+      <!-- 共有（家族・友人への限定公開） -->
+      <section id="panel-share" class="panel" role="tabpanel" hidden>
+        <p class="panel-lead">家族や友人など、指定した会員だけにマイリストの曲を見せられます。曲は最初はすべて「非公開」です。</p>
+
+        <div class="share-block">
+          <div class="share-h-row"><h3 class="share-h">公開先（家族・友人）</h3><span id="member-count" class="count"></span></div>
+          <form id="form-member" class="member-form" novalidate>
+            <label class="field">相手のメールアドレス（UTAGEに登録したもの）
+              <input name="email" type="email" required inputmode="email" autocomplete="off">
+            </label>
+            <div class="member-form-row">
+              <label class="field">呼び名
+                <input name="label" type="text" maxlength="20" placeholder="例：妻、太郎、カラオケ仲間">
+              </label>
+              <label class="field">関係
+                <select name="relation">
+                  <option value="family">家族</option>
+                  <option value="friend">友人</option>
+                  <option value="other">その他</option>
+                </select>
+              </label>
+            </div>
+            <button type="submit" class="btn btn-primary w-full">公開先に追加</button>
+          </form>
+          <ul id="member-list" class="member-list"></ul>
+          <p class="hint">スイッチをOFFにすると、その人には一時的に見えなくなります。相手がまだ登録していなくても追加でき、登録すると見られるようになります。相手に通知メールは送りません。</p>
+        </div>
+
+        <div class="share-block">
+          <div class="share-h-row"><h3 class="share-h">公開する曲</h3><span id="pub-count" class="count"></span></div>
+          <div class="pub-tools">
+            <div class="seg" role="group" aria-label="公開状態で絞り込み">
+              <button class="seg-btn" data-pubfilter="all" aria-pressed="true">すべて</button>
+              <button class="seg-btn" data-pubfilter="public" aria-pressed="false">公開中</button>
+              <button class="seg-btn" data-pubfilter="private" aria-pressed="false">非公開</button>
+            </div>
+            <div class="pub-bulk">
+              <button id="btn-pub-all" class="btn btn-sm">すべて公開</button>
+              <button id="btn-pub-none" class="btn btn-sm btn-ghost">すべて非公開</button>
+            </div>
+          </div>
+          <ul id="pub-list" class="pub-list"></ul>
+          <p class="hint">練習メモは公開されません（曲名・歌手名・キー・十八番だけ）。</p>
+          <button id="btn-share-list" class="btn btn-line w-full" disabled>公開中の曲リストをLINEなどで送る</button>
+        </div>
+
+        <div id="shared-wrap" class="share-block">
+          <div class="share-h-row"><h3 class="share-h">届いている曲</h3><button id="btn-shared-reload" class="btn btn-sm btn-ghost">更新</button></div>
+          <div id="shared-groups"></div>
+        </div>
       </section>
 
       <!-- マイク -->
@@ -505,6 +590,7 @@
       <textarea name="memo" rows="3" maxlength="500" placeholder="例：サビ前で息継ぎ、2番のAメロは走りがち"></textarea>
     </label>
     <label class="check"><input name="isOhako" type="checkbox"> 十八番にする</label>
+    <label class="check"><input name="isPublic" type="checkbox"> 家族・友人（公開先）に公開する</label>
     <div class="dlg-actions">
       <button type="button" class="btn btn-ghost" data-close>キャンセル</button>
       <button type="submit" class="btn btn-primary" value="save">保存する</button>
@@ -527,11 +613,166 @@
   </form>
 </dialog>
 
+<!-- 送る（LINEなど） -->
+<dialog id="dlg-share" class="dlg" aria-labelledby="share-title">
+  <div class="space-y-4">
+    <h2 id="share-title" class="dlg-title">LINEなどで送る</h2>
+    <p id="share-what" class="share-what"></p>
+    <div id="share-warn" class="share-warn" hidden>
+      <p>この曲はまだ「非公開」です。公開しないと、リンクを受け取った人も開けません。</p>
+      <button type="button" id="btn-share-make-public" class="btn btn-sm btn-primary">公開にする</button>
+    </div>
+    <p id="share-nomember" class="share-warn" hidden>公開先がまだいません。「共有」タブで、送る相手のメールアドレスを追加してください。</p>
+    <label class="field">送るメッセージ（書きかえOK）
+      <textarea id="share-text" rows="5" class="share-text"></textarea>
+    </label>
+    <div class="share-actions">
+      <button type="button" id="btn-share-line" class="btn btn-line">LINEで送る</button>
+      <button type="button" id="btn-share-native" class="btn">ほかのアプリで送る</button>
+      <button type="button" id="btn-share-copy" class="btn btn-ghost">リンクをコピー</button>
+    </div>
+    <p class="hint">リンクを開けるのは、公開先に入っているUTAGE会員だけです（ログインが必要）。メッセージ本文の曲名は、受け取った人全員に見えます。</p>
+    <div class="dlg-actions"><button type="button" class="btn btn-ghost" data-close>閉じる</button></div>
+  </div>
+</dialog>
+
+<!-- 注意事項・免責事項 -->
+<dialog id="dlg-terms" class="dlg dlg-wide" aria-labelledby="terms-title">
+  <div class="doc">
+    <h2 id="terms-title" class="dlg-title">注意事項・免責事項</h2>
+    <p class="doc-date">制定：2026年11月5日</p>
+
+    <h3>1. 注意事項</h3>
+    <ul>
+      <li>UTAGEは、YouTubeで公開されている動画を埋め込んで再生します。動画の内容や権利は投稿者・YouTubeに帰属します。YouTubeの利用規約に従ってご利用ください。</li>
+      <li>マイクを使うときは、ハウリングや大きな音に注意し、イヤホンの利用や周りへの配慮をお願いします。</li>
+      <li>運転中は画面を見たり操作したりしないでください。「お出かけ」「運行モード」は、同乗者が操作するか声で使ってください。</li>
+      <li>位置情報は選曲とご当地アナウンスのためだけに使い、正確な位置はサーバーに保存しません。</li>
+      <li>AIのセリフ・選曲・豆知識・採点は自動で作られるため、事実と違ったり、意図しない内容になったりすることがあります。</li>
+      <li>他人のメールアドレスでの登録、なりすまし、迷惑行為、不正なアクセスや過度な利用は禁止します。違反があった場合は利用を停止することがあります。</li>
+    </ul>
+
+    <h3>2. 免責事項</h3>
+    <ul>
+      <li>UTAGEは個人が無償で運営しています。予告なく内容を変更・停止・終了することがあります。</li>
+      <li>動画が再生できない、データが消える、AIの内容の誤り、端末や通信の不具合など、利用によって生じたいかなる損害についても、運営者は責任を負いません。</li>
+    </ul>
+
+    <h3>3. 自己責任</h3>
+    <ul>
+      <li>ご自身の判断と責任でご利用ください。</li>
+      <li>どの曲を公開するか、誰を公開先にするか、リンクを誰に送るかは、ご自身で管理してください。</li>
+      <li>パスワードは他の人に知られないよう管理してください。</li>
+    </ul>
+
+    <h3>4. 当事者間での問題解決</h3>
+    <ul>
+      <li>共有機能などを通じた会員どうしのやりとりで生じたトラブル（行き違い・迷惑など）は、当事者どうしで話し合って解決してください。運営者は仲裁や調査を行いません。</li>
+      <li>困ったときは、相手を公開先から外す、曲を非公開にするなどで、ご自身で見え方を変えられます。</li>
+    </ul>
+
+    <h3>5. 保存する情報</h3>
+    <ul>
+      <li>メールアドレス、ニックネーム、マイリスト（曲・キー・練習メモ・十八番・公開設定）、公開先に登録したメールアドレスと呼び名、規約に同意した日時を保存します。</li>
+      <li>公開先に登録したメールアドレスは、その人に曲を見せるためだけに使い、その人へメールを送ることはありません。</li>
+      <li>旅のスタンプ帳や画面の設定は、お使いの端末のブラウザにだけ保存します。</li>
+    </ul>
+    <div class="dlg-actions"><button type="button" class="btn btn-primary" data-close>閉じる</button></div>
+  </div>
+</dialog>
+
+<!-- 使い方 -->
+<dialog id="dlg-help" class="dlg dlg-wide" aria-labelledby="help-title">
+  <div class="doc">
+    <h2 id="help-title" class="dlg-title">UTAGEの使い方</h2>
+    <p>YouTubeのカラオケ動画で歌い、ナビのキャラクターが曲紹介・合いの手・講評で盛り上げます。</p>
+
+    <details open>
+      <summary>まずは1曲歌ってみる</summary>
+      <ol>
+        <li>「曲さがし」に曲名や気分を入れて「AIで選曲」（マイクボタンで話してもOK）。</li>
+        <li>候補の「曲紹介から歌う」を押すと、ナビが曲紹介をしてから動画が始まります。</li>
+        <li>歌い終わるとナビが講評します。マイクがONなら簡易採点も出ます。</li>
+      </ol>
+    </details>
+
+    <details>
+      <summary>曲さがし（AI選曲・YouTube検索・声で入力）</summary>
+      <ul>
+        <li>「AIで選曲」：キーワード・年代・ボーカルから、カラオケ定番曲を選びます。</li>
+        <li>「YouTubeで検索」：動画を直接さがします。YouTubeのURLを貼ってもセットできます。</li>
+        <li>マイクボタン：話した言葉で選曲します。言葉の間があいても聞き続け、話し終わって3秒ほどで選曲します。すぐ選曲したいときは、マイクボタンをもう一度押します。</li>
+        <li>候補にチェックを入れて、まとめてマイリストに登録できます。</li>
+      </ul>
+    </details>
+
+    <details>
+      <summary>マイリスト・十八番・キーメモ</summary>
+      <ul>
+        <li>よく歌う曲を保存し、「十八番」で絞り込めます。</li>
+        <li>キー（♭♯）は「歌うときの目安メモ」です。YouTubeの音程は変わりません。</li>
+        <li>練習メモは自分だけのメモです。共有しても公開されません。</li>
+      </ul>
+    </details>
+
+    <details>
+      <summary>家族・友人と共有する（限定公開）</summary>
+      <ol>
+        <li>「共有」タブの「公開先」に、相手のメールアドレス（UTAGEに登録したもの）と呼び名を入れて追加します。複数人追加できます。</li>
+        <li>「公開する曲」で、見せたい曲のスイッチをONにします（最初はすべて非公開）。マイリストの「非公開／公開中」ボタンでも切り替えられます。</li>
+        <li>「送る」でLINEなどにリンクを送れます。開けるのは公開先に入っている会員だけです。</li>
+        <li>相手を一時的に外したいときは公開先のスイッチをOFF、やめるときは「外す」。</li>
+        <li>自分あての曲は「届いている曲」に表示され、そのまま歌ったりマイリストに入れたりできます。</li>
+      </ol>
+    </details>
+
+    <details>
+      <summary>マイクとエコー</summary>
+      <ul>
+        <li>「マイク」タブでONにすると、声にエコーをかけて端末から鳴らします。</li>
+        <li>ハウリング（キーン音）を防ぐため、イヤホンがおすすめです。有線イヤホンが一番遅れが少なく自然です。</li>
+        <li>プリセット（お風呂場風・カラオケルーム・スタジアム）やスライダーで響きを調整できます。</li>
+      </ul>
+    </details>
+
+    <details>
+      <summary>お出かけ「行こう！」と運行モード</summary>
+      <ul>
+        <li>「行こう！」を押すか「行こう！」と話しかけると、いまいる場所に合う曲を選んで歌い出します。</li>
+        <li>「運行開始」で、移動しながら歌うUTAGE号の旅に。市区町村が変わると駅名標とご当地アナウンスが出ます。</li>
+        <li>運転中の方は画面を操作しないでください。</li>
+      </ul>
+    </details>
+
+    <details>
+      <summary>ナビと声の設定</summary>
+      <ul>
+        <li>上の「ナビ」でキャラクター（スナックのママ／熱血ライブDJ／辛口AIプロデューサー）を選べます。</li>
+        <li>「声」：Gemini音声（高品質）／字幕なし（歌詞が隠れない）／ブラウザ音声（すぐ話す）／声なし。</li>
+        <li>ナビの×で表示を消せます。「声なし」と組み合わせるとAIを呼ばずに静かに歌えます。</li>
+      </ul>
+    </details>
+
+    <details>
+      <summary>困ったとき</summary>
+      <ul>
+        <li>動画が再生されない：外部サイトでの再生が許可されていない動画です。別の動画を選んでください。</li>
+        <li>マイク・音声入力が使えない：アドレスバーの鍵マークから「マイク：許可」にしてください。</li>
+        <li>iPhoneで自動再生が止まる：再生ボタンを1回押してください。</li>
+        <li>画面の一番下に「画面とサーバーのバージョンが違います」と出たら、ページを再読み込みしてください。</li>
+      </ul>
+    </details>
+
+    <p class="doc-links"><button type="button" class="link-btn" data-open-terms>注意事項・免責事項を読む</button></p>
+    <div class="dlg-actions"><button type="button" class="btn btn-primary" data-close>閉じる</button></div>
+  </div>
+</dialog>
+
 <div id="toast" class="toast" role="status" hidden></div>
 
-<script src="config.js?v=1.4.0"></script>
-<script src="app.js?v=1.4.0"></script>
-<script src="tabi.js?v=1.4.0"></script>
+<script src="config.js?v=1.5.0"></script>
+<script src="app.js?v=1.5.0"></script>
+<script src="tabi.js?v=1.5.0"></script>
 <script src="https://www.youtube.com/iframe_api"></script>
 </body>
 </html>

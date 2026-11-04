@@ -10,8 +10,13 @@ const CONFIG = Object.assign({
   STORAGE_KEY: 'utage_session_v1',
   PREF_KEY: 'utage_prefs_v1',
   HOWL_KEY: 'utage_howl_ok',
+  HELP_KEY: 'utage_help_seen_v1',
+  PENDING_LINK_KEY: 'utage_pending_link',
   AI_TIMEOUT_MS: 25000,
   VOICE_THRESHOLD: 0.02,
+  DICTATE_SILENCE_MS: 3000,   // 音声入力：話し終わってからこの時間だまっていたら確定
+  DICTATE_MAX_MS: 60000,      // 音声入力：最長の聞き取り時間
+  SHARE_BASE_URL: '',         // 共有リンクのURL（空なら今開いているページ）
 }, window.APP_CONFIG || {});
 
 // 画面側のバージョンは index.html の <meta name="app-version"> から読む
@@ -97,6 +102,15 @@ const state = {
   lastTrigger: 0,
   telopTimer: null,
   keySaveTimer: null,
+  // 共有（家族・友人への限定公開）
+  members: [],
+  shareKey: '',
+  membersLoaded: false,
+  sharedGroups: [],
+  sharedLoaded: false,
+  focusGroup: null,     // 共有リンクから開いたリスト
+  pubFilter: 'all',
+  shareTarget: null,    // 送る対象 {kind:'song'|'list', fav}
 };
 
 /* ---------------------------------------------------------
@@ -163,6 +177,7 @@ async function api(action, payload = {}) {
   try { data = await res.json(); } catch { throw new Error('サーバーの応答を読み取れません'); }
   if (!data.ok) {
     if (data.code === 'SESSION_EXPIRED') forceLogout(data.error);
+    if (data.code === 'NEED_TERMS' && action !== 'agreeTerms') { stopEverything(); showAuth('view-terms'); }
     const e = new Error(data.error || 'エラーが発生しました');
     e.code = data.code;
     throw e;
@@ -266,6 +281,12 @@ function clearSession() {
   localStorage.removeItem(CONFIG.STORAGE_KEY);
   state.token = null;
   state.profile = null;
+  state.members = [];
+  state.shareKey = '';
+  state.sharedGroups = [];
+  state.focusGroup = null;
+  state.membersLoaded = false;
+  state.sharedLoaded = false;
 }
 
 function forceLogout(msg) {
@@ -299,8 +320,7 @@ function bindAuth() {
       state.profile = r.profile;
       saveSession();
       f.password.value = '';
-      if (r.mustReset) { showAuth('view-reset'); toast('新しいパスワードを設定してください'); }
-      else enterApp();
+      afterAuth(r);
     } catch (err) {
       toast(err.message, 'error');
     } finally {
@@ -314,9 +334,11 @@ function bindAuth() {
     const email = f.email.value.trim();
     const nickname = f.nickname.value.trim();
     if (!nickname || !email) return toast('ニックネームとメールアドレスを入力してください', 'error');
+    const agree = readAgree(f);
+    if (!agree) return toast('注意事項・免責事項・自己責任・当事者間での問題解決のすべてにチェックしてください', 'error');
     setBusy(f, true, '送信中…');
     try {
-      const r = await api('register', { email, nickname });
+      const r = await api('register', { email, nickname, agree });
       toast(r.message);
       showAuth('view-login');
       $('#form-login').email.value = email;
@@ -361,7 +383,7 @@ function bindAuth() {
       saveSession();
       f.reset();
       toast('パスワードを設定しました');
-      enterApp();
+      afterAuth({ mustReset: false, needTerms: r.needTerms });
     } catch (err) {
       toast(err.message, 'error');
     } finally {
@@ -370,6 +392,71 @@ function bindAuth() {
   });
 
   $('#btn-reset-cancel').addEventListener('click', logout);
+
+  // 規約への同意（新規登録フォーム・既存会員の再同意）
+  $$('.agree').forEach(box => {
+    const form = box.closest('form');
+    const sync = () => {
+      const ok = !!readAgree(form);
+      form.querySelector('[type="submit"]').disabled = !ok;
+      const all = box.querySelector('[data-agree-all]');
+      if (all) all.checked = ok;
+    };
+    box.addEventListener('change', e => {
+      if (e.target.matches('[data-agree-all]')) {
+        box.querySelectorAll('input[data-agree]').forEach(c => { c.checked = e.target.checked; });
+      }
+      sync();
+    });
+    form.addEventListener('reset', () => setTimeout(sync, 0));
+    sync();
+  });
+
+  $('#form-terms').addEventListener('submit', async e => {
+    e.preventDefault();
+    const f = e.target;
+    const agree = readAgree(f);
+    if (!agree) return toast('すべての項目にチェックしてください', 'error');
+    setBusy(f, true, '送信中…');
+    try {
+      const r = await api('agreeTerms', { agree });
+      state.profile = r.profile;
+      saveSession();
+      f.reset();
+      toast('ありがとうございます。UTAGEへようこそ');
+      enterApp();
+    } catch (err) {
+      toast(err.message, 'error');
+    } finally {
+      setBusy(f, false);
+      f.querySelector('[type="submit"]').disabled = !readAgree(f);
+    }
+  });
+  $('#btn-terms-cancel').addEventListener('click', logout);
+
+  $$('[data-open-terms]').forEach(b => b.addEventListener('click', () => openDialog('#dlg-terms')));
+  $$('[data-open-help]').forEach(b => b.addEventListener('click', () => openDialog('#dlg-help')));
+}
+
+/** 4項目すべてにチェックがあれば同意オブジェクト、なければ null */
+function readAgree(form) {
+  const v = name => !!form.querySelector(`input[data-agree="${name}"]`)?.checked;
+  const a = { notice: v('notice'), disclaimer: v('disclaimer'), selfResponsibility: v('self'), parties: v('parties') };
+  return a.notice && a.disclaimer && a.selfResponsibility && a.parties ? a : null;
+}
+
+/** ログイン後の行き先（パスワード再設定 → 規約同意 → アプリ） */
+function afterAuth(r) {
+  if (r.mustReset) { showAuth('view-reset'); toast('新しいパスワードを設定してください'); return; }
+  if (r.needTerms) { showAuth('view-terms'); toast('利用規約への同意をお願いします'); return; }
+  enterApp();
+}
+
+function openDialog(sel) {
+  const d = $(sel);
+  if (!d || d.open) return;
+  d.showModal();
+  d.scrollTop = 0;
 }
 
 async function logout() {
@@ -387,7 +474,13 @@ function enterApp() {
   $('#sel-character').value = state.character;
   renderCharacter();
   showLine(CHARACTERS[state.character].welcome);
-  loadFavorites();
+  state.membersLoaded = false;
+  state.sharedLoaded = false;
+  loadFavorites().then(handlePendingLink);
+  if (localStorage.getItem(CONFIG.HELP_KEY) !== '1' && !sessionStorage.getItem(CONFIG.PENDING_LINK_KEY)) {
+    localStorage.setItem(CONFIG.HELP_KEY, '1');
+    setTimeout(() => openDialog('#dlg-help'), 600);
+  }
 }
 
 /* ---------------------------------------------------------
@@ -656,6 +749,7 @@ const Voice = {
   token: 0,
 
   async say(text, audio) {
+    text = speechText(text);
     if (!text) return;
     // 声なし：文字（吹き出し・字幕）だけ出して、待たずに次へ進む
     if (state.ttsMode === 'none') {
@@ -757,6 +851,29 @@ function duck(on) {
 }
 
 function showLine(text) { $('#navi-bubble').textContent = text; }
+
+/** 読み上げ前に「〜で読み上げてください」「セリフ：」「（明るく）」などの指示・ト書きを除く（サーバー側と同じ処理） */
+function speechText(s) {
+  const orig = String(s || '').trim();
+  let t = orig;
+  for (let i = 0; i < 3; i++) {
+    const before = t;
+    t = t
+      .replace(/^(Say|Read|Speak)\b[^:：]{0,60}[:：]\s*/i, '')
+      .replace(/^(セリフ|台詞|ナレーション|アナウンス|本文|読み上げ文|読み上げ用|テキスト|話し手|キャラクター)[^:：]{0,12}[:：]\s*/, '')
+      .replace(/^[（(【\[〈][^）)】\]〉]{0,30}[）)】\]〉]\s*/, '')
+      .replace(/^[^。！？!?「」]{0,60}?(で|として|風に|らしく|ように|口調で|声で|調子で|トーンで|感じで)[^。！？!?「」]{0,15}?(読み上げ|よみあげ|話し|喋っ|しゃべっ|言っ|語っ|アナウンスし|ナレーションし)て(ください|下さい|ほしい|欲しい)[。．、，,:：!！\s]*/, '')
+      .replace(/^[^。！？!?「」]{0,40}?(読み上げ|よみあげ)(ます|てください|て下さい)[。．、，,:：!！\s]*/, '')
+      .replace(/^[「『"']+|[」』"']+$/g, '')
+      .trim();
+    if (t === before) break;
+  }
+  t = t
+    .replace(/[、,]?\s*(と|って)\s*(読み上げ|話し|言っ)て(ください|下さい)[。．!！]?$/, '')
+    .replace(/[（(][^）)]{0,20}[）)]/g, '')
+    .trim();
+  return t || orig;
+}
 
 /** Gemini音声を使うモードか（字幕あり・なしの両方） */
 function useGeminiVoice() {
@@ -1345,10 +1462,15 @@ function registerChecked() {
   return registerSongs(state.aiResults, '#btn-pick-add', renderSearch);
 }
 
-/* 音声入力（話し終わったらAI選曲を自動実行） */
+/* 音声入力（話し終わったらAI選曲を自動実行）
+ *  言葉の間があいても止まらないよう、ブラウザの認識が途中で切れたら自動で再開し、
+ *  「最後に聞こえてから DICTATE_SILENCE_MS だまったら」確定する。 */
+const IS_ANDROID = /Android/i.test(navigator.userAgent);
+
 function toggleDictation() {
   if (state.dictating) {
-    try { state.dictRecog?.stop(); } catch {}
+    // 2回目のタップ：ここまでの内容で確定
+    state.dictRecog?.finish?.();
     return;
   }
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -1356,55 +1478,122 @@ function toggleDictation() {
 
   const input = $('#form-search').q;
   const stateEl = $('#dictate-state');
-  const r = new SR();
-  r.lang = 'ja-JP';
-  r.continuous = false;
-  r.interimResults = true;
-  r.maxAlternatives = 1;
-  let finalText = '';
+  const silenceSec = Math.round(CONFIG.DICTATE_SILENCE_MS / 100) / 10;
+  const D = {
+    committed: '',      // 確定済み（前の認識セッションまで）
+    sessionFinal: '',   // いまのセッションの確定分
+    heard: false,
+    finishing: false,
+    done: false,
+    startedAt: Date.now(),
+    silenceTimer: null,
+    idleTimer: null,
+    recog: null,
+  };
 
-  r.onstart = () => {
-    stateEl.hidden = false;
-    stateEl.textContent = '聞いています…話し終わると自動で選曲します';
+  const text = () => (D.committed + D.sessionFinal).trim();
+  const setMsg = m => { stateEl.hidden = false; stateEl.textContent = m; };
+
+  const armSilence = () => {
+    clearTimeout(D.silenceTimer);
+    D.silenceTimer = setTimeout(() => D.finish(), CONFIG.DICTATE_SILENCE_MS);
   };
-  r.onresult = ev => {
-    let interim = '';
-    for (let i = ev.resultIndex; i < ev.results.length; i++) {
-      const t = ev.results[i][0].transcript;
-      if (ev.results[i].isFinal) finalText += t; else interim += t;
-    }
-    input.value = (finalText + interim).trim();
+
+  const makeRecog = () => {
+    const r = new SR();
+    r.lang = 'ja-JP';
+    // Android Chrome は continuous だと結果が重複しやすいので、1区切りずつ認識して自動で再開する
+    r.continuous = !IS_ANDROID;
+    r.interimResults = true;
+    r.maxAlternatives = 1;
+    r.onresult = ev => {
+      let fin = '', interim = '';
+      for (let i = 0; i < ev.results.length; i++) {
+        const t = ev.results[i][0].transcript;
+        if (ev.results[i].isFinal) fin += t; else interim += t;
+      }
+      D.sessionFinal = fin;
+      const all = (D.committed + fin + interim).trim();
+      if (all) {
+        D.heard = true;
+        clearTimeout(D.idleTimer);
+        input.value = all;
+        setMsg(`聞いています…（話し終わって${silenceSec}秒たつと選曲します。もう一度マイクを押すとすぐ選曲）`);
+        armSilence();
+      }
+    };
+    r.onerror = ev => {
+      if (ev.error === 'not-allowed' || ev.error === 'service-not-allowed') {
+        toast('音声入力のためのマイク使用が許可されていません', 'error');
+        D.finishing = true;
+      }
+      // no-speech / aborted / network は onend で再開か終了を判断
+    };
+    r.onend = () => {
+      D.committed += D.sessionFinal;
+      D.sessionFinal = '';
+      const elapsed = Date.now() - D.startedAt;
+      if (!D.finishing && elapsed < CONFIG.DICTATE_MAX_MS) {
+        // 言葉の間でブラウザが認識を切っても、続きを聞き取る
+        setTimeout(() => {
+          if (D.finishing || D.done) return;
+          try { D.recog = makeRecog(); D.recog.start(); }
+          catch { D.finish(); }
+        }, 120);
+        return;
+      }
+      complete();
+    };
+    return r;
   };
-  r.onerror = ev => {
-    if (ev.error === 'not-allowed' || ev.error === 'service-not-allowed') toast('音声入力のためのマイク使用が許可されていません', 'error');
-    else if (ev.error === 'no-speech') toast('声が聞き取れませんでした。もう一度どうぞ', 'error');
+
+  D.finish = () => {
+    if (D.finishing) { if (!D.done) complete(); return; }
+    D.finishing = true;
+    clearTimeout(D.silenceTimer);
+    clearTimeout(D.idleTimer);
+    try { D.recog?.stop(); } catch { complete(); }
+    // 念のため：onend が来ない端末向け
+    setTimeout(() => { if (!D.done) complete(); }, 1500);
   };
-  r.onend = () => {
+
+  const complete = () => {
+    if (D.done) return;
+    D.done = true;
+    clearTimeout(D.silenceTimer);
+    clearTimeout(D.idleTimer);
     state.dictating = false;
     state.dictRecog = null;
     renderDictateUI();
     stateEl.hidden = true;
     updateListening();
-    const text = finalText.trim();
-    if (text) {
-      input.value = text;
-      const id = parseYouTubeId(text);
-      if (!id) runAiPick();
+    const t = text();
+    if (t) {
+      input.value = t;
+      if (!parseYouTubeId(t)) runAiPick();
+    } else if (!D.heard) {
+      toast('声が聞き取れませんでした。もう一度どうぞ', 'error');
     }
   };
 
   state.dictating = true;
-  state.dictRecog = r;
+  state.dictRecog = D;
   renderDictateUI();
+  setMsg('聞いています…ゆっくり、間をあけて話しても大丈夫です');
+  // 何も話さないまま10秒たったら終了
+  D.idleTimer = setTimeout(() => { if (!D.heard) D.finish(); }, 10000);
   const wasRunning = state.recogRunning;
   updateListening(); // 「行こう！」待ち受けを一時停止
   AC.resume().catch(() => {});
   setTimeout(() => {
-    try { r.start(); }
+    try { D.recog = makeRecog(); D.recog.start(); }
     catch (err) {
+      D.done = true;
+      clearTimeout(D.idleTimer);
       state.dictating = false;
       state.dictRecog = null;
       renderDictateUI();
+      stateEl.hidden = true;
       updateListening();
       toast('音声入力を開始できませんでした', 'error');
     }
@@ -1414,7 +1603,7 @@ function toggleDictation() {
 function renderDictateUI() {
   const b = $('#btn-dictate');
   b.setAttribute('aria-pressed', String(state.dictating));
-  b.setAttribute('aria-label', state.dictating ? '音声入力を止める' : '声で入力');
+  b.setAttribute('aria-label', state.dictating ? 'ここまでで確定して選曲' : '声で入力');
 }
 
 /* ---------------------------------------------------------
@@ -1426,6 +1615,7 @@ async function loadFavorites() {
     const r = await api('listFavorites');
     state.favorites = r.favorites;
     renderFavorites();
+    renderPubList();
     if (state.resultMode === 'ai') {
       state.aiResults.forEach(s => { if (isInMylist(s)) { s.registered = true; s.checked = false; } });
       renderSearch();
@@ -1448,6 +1638,7 @@ function upsertFav(fav) {
     renderNow();
   }
   renderFavorites();
+  renderPubList();
 }
 
 function renderFavorites() {
@@ -1471,6 +1662,8 @@ function renderFavorites() {
       <div class="song-actions">
         <button class="btn btn-sm btn-primary" data-act="sing">曲紹介から歌う</button>
         <button class="btn btn-sm" data-act="set">セットだけ</button>
+        <button class="btn btn-sm pub-chip" data-act="pub" aria-pressed="${f.isPublic}" title="家族・友人（公開先）への公開を切り替え">${f.isPublic ? '公開中' : '非公開'}</button>
+        <button class="btn btn-sm" data-act="send">送る</button>
         <button class="btn btn-sm" data-act="edit">編集</button>
         <button class="btn btn-sm btn-ghost" data-act="del">削除</button>
       </div>
@@ -1493,6 +1686,8 @@ function bindMylist() {
     if (act === 'sing') { setSong(fav); startWithIntro(); }
     if (act === 'set') { setSong(fav); toast('セットしました'); }
     if (act === 'edit') openFavDialog(fav);
+    if (act === 'pub') setPublic([fav.id], !fav.isPublic);
+    if (act === 'send') openShareDialog({ kind: 'song', fav });
     if (act === 'del') {
       if (!confirm(`「${fav.title}」をマイリストから削除しますか？`)) return;
       try {
@@ -1500,6 +1695,7 @@ function bindMylist() {
         state.favorites = state.favorites.filter(f => f.id !== fav.id);
         if (state.song?.favId === fav.id) { state.song.favId = null; renderNow(); }
         renderFavorites();
+        renderPubList();
         toast('削除しました');
       } catch (err) { toast(err.message, 'error'); }
     }
@@ -1514,7 +1710,6 @@ function bindMylist() {
     sel.appendChild(o);
   }
 
-  $('#dlg-fav [data-close]').addEventListener('click', () => $('#dlg-fav').close());
   $('#form-fav').addEventListener('submit', async e => {
     e.preventDefault();
     const f = e.target;
@@ -1526,6 +1721,7 @@ function bindMylist() {
       keyShift: Number(f.keyShift.value),
       memo: f.memo.value,
       isOhako: f.isOhako.checked,
+      isPublic: f.isPublic.checked,
     };
     if (!fav.title) return toast('曲名を入力してください', 'error');
     setBusy(f, true, '保存中…');
@@ -1551,6 +1747,7 @@ function openFavDialog(src) {
   f.keyShift.value = String(Number(src.keyShift) || 0);
   f.memo.value = src.memo || '';
   f.isOhako.checked = !!src.isOhako;
+  f.isPublic.checked = !!src.isPublic;
   $('#dlg-fav .dlg-title').textContent = f.favId.value ? 'マイリストを編集' : 'マイリストに保存';
   $('#dlg-fav').showModal();
 }
@@ -1902,12 +2099,382 @@ async function chime() {
 }
 
 /* ---------------------------------------------------------
+ * 家族・友人への限定公開（共有）
+ *  - 公開先：メールアドレスで指定した会員（複数）。スイッチで一時停止もできる
+ *  - 曲：マイリストの曲ごとに公開／非公開（デフォルト非公開）
+ *  - 送る：LINE・ほかのアプリ・リンクのコピー（開けるのは公開先の会員だけ）
+ * ------------------------------------------------------- */
+const RELATION_LABEL = { family: '家族', friend: '友人', other: 'その他' };
+
+function shareBaseUrl() {
+  const b = CONFIG.SHARE_BASE_URL || (location.origin + location.pathname);
+  return b.replace(/[?#].*$/, '');
+}
+function songLink(fav) { return `${shareBaseUrl()}?s=${encodeURIComponent(fav.id)}`; }
+function listLink(key) { return `${shareBaseUrl()}?l=${encodeURIComponent(key)}`; }
+
+/** URLの ?s=（曲）／?l=（リスト）を覚えておき、ログイン後に開く */
+function captureLink() {
+  const q = new URLSearchParams(location.search);
+  const s = q.get('s'), l = q.get('l');
+  if (s || l) {
+    sessionStorage.setItem(CONFIG.PENDING_LINK_KEY, JSON.stringify(s ? { s } : { l }));
+    history.replaceState(null, '', location.pathname + location.hash);
+  }
+}
+
+async function handlePendingLink() {
+  let link = null;
+  try { link = JSON.parse(sessionStorage.getItem(CONFIG.PENDING_LINK_KEY)); } catch {}
+  if (!link) return;
+  sessionStorage.removeItem(CONFIG.PENDING_LINK_KEY);
+  try {
+    if (link.s) {
+      const r = await api('getSharedSong', { id: link.s });
+      setSong({ videoId: r.song.videoId, title: r.song.title, artist: r.song.artist, keyShift: r.song.keyShift });
+      const who = r.isMine ? 'あなた' : `${r.nickname}さん`;
+      showLine(`${who}が届けてくれた「${r.song.title}」をセットしました。「曲紹介から歌う」で始めましょう。`);
+      toast(`${who}の曲「${r.song.title}」をセットしました`);
+    } else if (link.l) {
+      const r = await api('getSharedList', { key: link.l });
+      state.focusGroup = { ownerKey: r.ownerKey, nickname: r.nickname, songs: r.songs, isMine: r.isMine };
+      selectTab('share');
+      renderShared();
+      $('#shared-wrap')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      toast(r.isMine ? 'あなたの公開リストです（相手にはこう見えます）' : `${r.nickname}さんの公開リストを開きました`);
+    }
+  } catch (err) {
+    toast(err.message, 'error');
+  }
+}
+
+/* ----- 公開先（家族・友人） ----- */
+async function loadMembers() {
+  const list = $('#member-list');
+  list.innerHTML = '<li class="empty">読み込み中…</li>';
+  try {
+    const r = await api('listShareMembers');
+    state.members = r.members || [];
+    state.shareKey = r.shareKey || '';
+    state.membersLoaded = true;
+    renderMembers();
+  } catch (err) {
+    list.innerHTML = `<li class="empty">${esc(err.message)}</li>`;
+  }
+}
+
+function renderMembers() {
+  const list = $('#member-list');
+  const on = state.members.filter(m => m.enabled).length;
+  $('#member-count').textContent = state.members.length ? `${on}人に公開中／${state.members.length}人` : '';
+  if (!state.members.length) {
+    list.innerHTML = '<li class="empty">まだ公開先がありません。上のフォームから家族や友人を追加してください。</li>';
+    return;
+  }
+  list.innerHTML = state.members.map(m => `
+    <li class="member-row${m.enabled ? '' : ' is-off'}" data-id="${esc(m.id)}">
+      <div class="member-meta">
+        <p class="member-name">${esc(m.label || m.email)}<span class="rel-chip rel-${esc(m.relation)}">${RELATION_LABEL[m.relation] || 'その他'}</span></p>
+        <p class="member-mail">${esc(m.email)}</p>
+      </div>
+      <button class="switch" role="switch" aria-checked="${m.enabled}" data-act="toggle" aria-label="${esc(m.label || m.email)}に公開する"><span class="knob"></span></button>
+      <button class="btn btn-sm btn-ghost" data-act="del" aria-label="${esc(m.label || m.email)}を公開先から外す">外す</button>
+    </li>`).join('');
+}
+
+async function saveMember(member, quiet) {
+  const r = await api('saveShareMember', { member });
+  const i = state.members.findIndex(m => m.id === r.member.id);
+  if (i >= 0) state.members[i] = r.member; else state.members.push(r.member);
+  renderMembers();
+  if (!quiet) toast(`${r.member.label || r.member.email} を公開先に追加しました`);
+  return r.member;
+}
+
+/* ----- 曲の公開・非公開 ----- */
+async function setPublic(ids, isPublic, all = false) {
+  const before = new Map(state.favorites.map(f => [f.id, f.isPublic]));
+  // 先に画面を変えて、失敗したら戻す
+  state.favorites.forEach(f => { if (all || ids.includes(f.id)) f.isPublic = isPublic; });
+  renderFavorites();
+  renderPubList();
+  try {
+    const r = await api('setFavoritesPublic', all ? { all: true, isPublic } : { ids, isPublic });
+    const n = (r.updated || []).length;
+    if (all) toast(isPublic ? `${n}曲すべてを公開しました` : `${n}曲すべてを非公開にしました`);
+    else if (n === 1) {
+      const f = state.favorites.find(x => x.id === ids[0]);
+      toast(isPublic ? `「${f?.title || ''}」を公開しました` : `「${f?.title || ''}」を非公開にしました`);
+    }
+    if (isPublic && state.membersLoaded && !state.members.some(m => m.enabled)) {
+      toast('公開先がまだいません。「共有」タブで家族や友人を追加してください');
+    }
+    return true;
+  } catch (err) {
+    state.favorites.forEach(f => { if (before.has(f.id)) f.isPublic = before.get(f.id); });
+    renderFavorites();
+    renderPubList();
+    toast(err.message, 'error');
+    return false;
+  }
+}
+
+function renderPubList() {
+  const list = $('#pub-list');
+  if (!list) return;
+  const pub = state.favorites.filter(f => f.isPublic).length;
+  $('#pub-count').textContent = state.favorites.length ? `公開中 ${pub}曲／${state.favorites.length}曲` : '';
+  const items = state.favorites.filter(f =>
+    state.pubFilter === 'all' || (state.pubFilter === 'public' ? f.isPublic : !f.isPublic));
+  $('#btn-share-list').disabled = pub === 0;
+  if (!state.favorites.length) {
+    list.innerHTML = '<li class="empty">マイリストに曲がありません。「曲さがし」で曲を登録すると、ここで公開を選べます。</li>';
+    return;
+  }
+  if (!items.length) {
+    list.innerHTML = `<li class="empty">${state.pubFilter === 'public' ? '公開中の曲はありません（曲はすべて最初は非公開です）。' : '非公開の曲はありません。'}</li>`;
+    return;
+  }
+  list.innerHTML = items.map(f => `
+    <li class="pub-row${f.isPublic ? ' is-public' : ''}" data-id="${esc(f.id)}">
+      <div class="pub-meta">
+        <p class="song-title">${f.isOhako ? '<span class="ohako">十八番</span>' : ''}${esc(f.title)}</p>
+        <p class="song-sub">${esc(f.artist)}</p>
+      </div>
+      <span class="pub-state" aria-hidden="true">${f.isPublic ? '公開' : '非公開'}</span>
+      <button class="switch" role="switch" aria-checked="${f.isPublic}" data-act="pub" aria-label="${esc(f.title)}を公開する"><span class="knob"></span></button>
+      <button class="btn btn-sm btn-ghost" data-act="send" aria-label="${esc(f.title)}を送る">送る</button>
+    </li>`).join('');
+}
+
+/* ----- 届いている曲 ----- */
+async function loadShared() {
+  const wrap = $('#shared-groups');
+  wrap.innerHTML = '<p class="empty">読み込み中…</p>';
+  try {
+    const r = await api('listSharedWithMe');
+    state.sharedGroups = r.groups || [];
+    state.sharedLoaded = true;
+    renderShared();
+  } catch (err) {
+    wrap.innerHTML = `<p class="empty">${esc(err.message)}</p>`;
+  }
+}
+
+function renderShared() {
+  const wrap = $('#shared-groups');
+  const groups = state.sharedGroups.slice();
+  const fg = state.focusGroup;
+  if (fg) {
+    const i = groups.findIndex(g => g.ownerKey === fg.ownerKey);
+    if (i >= 0) groups.splice(i, 1);
+    groups.unshift({ ...fg, focused: true });
+  }
+  if (!groups.length) {
+    wrap.innerHTML = '<p class="empty">まだ届いている曲はありません。家族や友人があなたのメールアドレスを公開先に追加し、曲を「公開」にすると、ここに表示されます。</p>';
+    return;
+  }
+  wrap.innerHTML = groups.map((g, gi) => `
+    <section class="shared-group${g.focused ? ' is-focused' : ''}" data-g="${gi}">
+      <h4 class="shared-owner">${g.isMine ? 'あなた（相手からの見え方）' : `${esc(g.nickname)}さん`}<span class="count">${g.songs.length}曲</span></h4>
+      ${g.songs.length ? `<ul class="song-list">${g.songs.map((s, si) => `
+        <li class="song-row" data-g="${gi}" data-i="${si}">
+          <img src="https://i.ytimg.com/vi/${esc(s.videoId)}/mqdefault.jpg" alt="" loading="lazy">
+          <div class="song-meta">
+            <p class="song-title">${s.isOhako ? '<span class="ohako">十八番</span>' : ''}${esc(s.title)}</p>
+            <p class="song-sub">${esc(s.artist)}${s.keyShift ? `<span class="key-chip">${fmtKey(s.keyShift)}</span>` : ''}${isInMylist(s) ? '<span class="done-chip">登録済み</span>' : ''}</p>
+          </div>
+          <div class="song-actions">
+            <button class="btn btn-sm btn-primary" data-act="sing">曲紹介から歌う</button>
+            <button class="btn btn-sm" data-act="set">セットだけ</button>
+            ${g.isMine || isInMylist(s) ? '' : '<button class="btn btn-sm" data-act="add">マイリストへ</button>'}
+          </div>
+        </li>`).join('')}</ul>` : '<p class="empty">いま公開中の曲はありません。</p>'}
+    </section>`).join('');
+  wrap._groups = groups;
+}
+
+/* ----- 送る（LINEなど） ----- */
+function openShareDialog(target) {
+  state.shareTarget = target;
+  const d = $('#dlg-share');
+  const nick = state.profile?.nickname || '';
+  let what, text, warn = false;
+  if (target.kind === 'song') {
+    const f = target.fav;
+    what = `「${f.title}」${f.artist ? `（${f.artist}）` : ''}`;
+    text = `UTAGEで${nick ? nick + 'の' : ''}おすすめ曲${what}を送ります🎤\n一緒に歌ってみてね！\n${songLink(f)}`;
+    warn = !f.isPublic;
+  } else {
+    const n = state.favorites.filter(f => f.isPublic).length;
+    what = `公開中の曲リスト（${n}曲）`;
+    text = `UTAGEで${nick ? nick + 'の' : ''}カラオケ曲リスト（${n}曲）を公開しました🎤\nよかったら一緒に歌おう！\n${listLink(state.shareKey)}`;
+  }
+  $('#share-what').textContent = what;
+  $('#share-text').value = text;
+  $('#share-warn').hidden = !warn;
+  const noMember = state.membersLoaded && !state.members.some(m => m.enabled);
+  $('#share-nomember').hidden = !noMember;
+  $('#btn-share-native').hidden = !navigator.share;
+  openDialog('#dlg-share');
+}
+
+function shareUrlOfTarget() {
+  const t = state.shareTarget;
+  if (!t) return '';
+  return t.kind === 'song' ? songLink(t.fav) : listLink(state.shareKey);
+}
+
+async function copyText(text) {
+  try { await navigator.clipboard.writeText(text); return true; }
+  catch {
+    const ta = document.createElement('textarea');
+    ta.value = text; ta.setAttribute('readonly', ''); ta.style.position = 'fixed'; ta.style.opacity = '0';
+    document.body.appendChild(ta); ta.select();
+    let ok = false; try { ok = document.execCommand('copy'); } catch {}
+    ta.remove();
+    return ok;
+  }
+}
+
+function bindShare() {
+  // 公開先の追加
+  $('#form-member').addEventListener('submit', async e => {
+    e.preventDefault();
+    const f = e.target;
+    const email = f.email.value.trim();
+    if (!email) return toast('相手のメールアドレスを入力してください', 'error');
+    setBusy(f, true, '追加中…');
+    try {
+      await saveMember({ email, label: f.label.value.trim(), relation: f.relation.value, enabled: true });
+      f.reset();
+    } catch (err) {
+      toast(err.message, 'error');
+    } finally {
+      setBusy(f, false);
+    }
+  });
+
+  $('#member-list').addEventListener('click', async e => {
+    const btn = e.target.closest('[data-act]');
+    if (!btn) return;
+    const m = state.members.find(x => x.id === btn.closest('li').dataset.id);
+    if (!m) return;
+    if (btn.dataset.act === 'toggle') {
+      const next = !m.enabled;
+      m.enabled = next;
+      renderMembers();
+      try {
+        await saveMember({ ...m, enabled: next }, true);
+        toast(next ? `${m.label || m.email} に公開しました` : `${m.label || m.email} には見えないようにしました`);
+      } catch (err) {
+        m.enabled = !next;
+        renderMembers();
+        toast(err.message, 'error');
+      }
+    }
+    if (btn.dataset.act === 'del') {
+      if (!confirm(`${m.label || m.email} を公開先から外しますか？\n（相手からあなたの曲が見えなくなります）`)) return;
+      try {
+        await api('deleteShareMember', { id: m.id });
+        state.members = state.members.filter(x => x.id !== m.id);
+        renderMembers();
+        toast('公開先から外しました');
+      } catch (err) { toast(err.message, 'error'); }
+    }
+  });
+
+  // 曲の公開管理
+  $$('[data-pubfilter]').forEach(b => b.addEventListener('click', () => {
+    state.pubFilter = b.dataset.pubfilter;
+    $$('[data-pubfilter]').forEach(x => x.setAttribute('aria-pressed', String(x === b)));
+    renderPubList();
+  }));
+  $('#btn-pub-all').addEventListener('click', () => {
+    if (!state.favorites.length) return;
+    if (!confirm(`マイリストの${state.favorites.length}曲をすべて公開しますか？\n（公開先に入れた人だけが見られます）`)) return;
+    setPublic([], true, true);
+  });
+  $('#btn-pub-none').addEventListener('click', () => {
+    if (!state.favorites.some(f => f.isPublic)) return toast('公開中の曲はありません');
+    setPublic([], false, true);
+  });
+  $('#pub-list').addEventListener('click', e => {
+    const btn = e.target.closest('[data-act]');
+    if (!btn) return;
+    const f = state.favorites.find(x => x.id === btn.closest('li').dataset.id);
+    if (!f) return;
+    if (btn.dataset.act === 'pub') setPublic([f.id], !f.isPublic);
+    if (btn.dataset.act === 'send') openShareDialog({ kind: 'song', fav: f });
+  });
+  $('#btn-share-list').addEventListener('click', async () => {
+    if (!state.shareKey) await loadMembers();
+    if (!state.shareKey) return;
+    openShareDialog({ kind: 'list' });
+  });
+
+  // 届いている曲
+  $('#btn-shared-reload').addEventListener('click', () => { state.focusGroup = null; loadShared(); });
+  $('#shared-groups').addEventListener('click', async e => {
+    const btn = e.target.closest('button[data-act]');
+    if (!btn) return;
+    const li = btn.closest('li');
+    const g = $('#shared-groups')._groups?.[Number(li.dataset.g)];
+    const s = g?.songs[Number(li.dataset.i)];
+    if (!s) return;
+    const act = btn.dataset.act;
+    if (act === 'sing' || act === 'set') {
+      setSong({ videoId: s.videoId, title: s.title, artist: s.artist, keyShift: s.keyShift });
+      if (act === 'sing') startWithIntro(); else toast('セットしました');
+    }
+    if (act === 'add') {
+      btn.disabled = true;
+      try {
+        const r = await api('addSongsToMylist', { items: [{ title: s.title, artist: s.artist, videoId: s.videoId }] });
+        (r.added || []).forEach(upsertFav);
+        toast((r.added || []).length ? `「${s.title}」をマイリストに登録しました` : '登録済みです');
+        renderShared();
+      } catch (err) { toast(err.message, 'error'); btn.disabled = false; }
+    }
+  });
+
+  // 送るダイアログ
+  $('#btn-share-make-public').addEventListener('click', async () => {
+    const t = state.shareTarget;
+    if (t?.kind !== 'song') return;
+    const ok = await setPublic([t.fav.id], true);
+    if (ok) $('#share-warn').hidden = true;
+  });
+  $('#btn-share-line').addEventListener('click', () => {
+    const text = $('#share-text').value.trim();
+    if (!text) return;
+    window.open(`https://line.me/R/share?text=${encodeURIComponent(text)}`, '_blank', 'noopener');
+  });
+  $('#btn-share-native').addEventListener('click', async () => {
+    try {
+      await navigator.share({ title: 'UTAGE', text: $('#share-text').value.trim() });
+    } catch (err) {
+      if (err?.name !== 'AbortError') toast('共有できませんでした', 'error');
+    }
+  });
+  $('#btn-share-copy').addEventListener('click', async () => {
+    const ok = await copyText(shareUrlOfTarget());
+    toast(ok ? 'リンクをコピーしました' : 'コピーできませんでした。メッセージ欄から選んでコピーしてください', ok ? 'info' : 'error');
+  });
+}
+
+/* ---------------------------------------------------------
  * タブ・ヘッダー
  * ------------------------------------------------------- */
 function selectTab(name) {
   $$('.tab').forEach(t => t.setAttribute('aria-selected', String(t.dataset.tab === name)));
   $$('.panel').forEach(p => { p.hidden = p.id !== `panel-${name}`; });
   if (name === 'mic') drawMeter();
+  if (name === 'share') {
+    if (!state.membersLoaded) loadMembers();
+    if (!state.sharedLoaded) loadShared();
+    renderPubList();
+  }
 }
 
 function bindApp() {
@@ -1946,6 +2513,11 @@ function bindApp() {
   bindMylist();
   bindMic();
   bindOuting();
+  bindShare();
+  $('#btn-help').addEventListener('click', () => openDialog('#dlg-help'));
+  $$('dialog [data-close]').forEach(b => b.addEventListener('click', () => b.closest('dialog').close()));
+  // ダイアログの外側（背景）をタップしたら閉じる（入力フォームのダイアログは除く）
+  $$('#dlg-help, #dlg-terms, #dlg-share').forEach(d => d.addEventListener('click', e => { if (e.target === d) d.close(); }));
 }
 
 /* ---------------------------------------------------------
@@ -1961,6 +2533,7 @@ async function init() {
   if (prefs.goEra) $('#sel-go-era').value = prefs.goEra;
   if (prefs.goVocal) $('#sel-go-vocal').value = prefs.goVocal;
 
+  captureLink();
   setupPwToggles();
   bindAuth();
   bindApp();
@@ -1973,7 +2546,11 @@ async function init() {
 
   let saved = null;
   try { saved = JSON.parse(localStorage.getItem(CONFIG.STORAGE_KEY)); } catch {}
-  if (!saved?.token) { showAuth('view-login'); return; }
+  if (!saved?.token) {
+    showAuth('view-login');
+    if (sessionStorage.getItem(CONFIG.PENDING_LINK_KEY)) toast('共有された曲を見るには、ログインしてください');
+    return;
+  }
 
   state.token = saved.token;
   state.profile = saved.profile;
@@ -1981,7 +2558,7 @@ async function init() {
     const r = await api('me');
     state.profile = r.profile;
     saveSession();
-    if (r.mustReset) showAuth('view-reset'); else enterApp();
+    afterAuth(r);
   } catch {
     if (state.token) { clearSession(); showAuth('view-login'); }
   }

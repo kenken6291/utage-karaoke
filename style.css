@@ -386,7 +386,7 @@ input[type="range"] { accent-color: var(--amber); height: 28px; }
 .side { background: var(--velvet-2); border-radius: var(--radius-lg); overflow: hidden; }
 .tabs {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(5, 1fr);
   border-bottom: 1px solid rgba(246, 234, 219, 0.08);
 }
 .tab {
@@ -1189,3 +1189,111 @@ body.is-unko .fab-go { opacity: .92; }
 /* 運行中はナビの字幕をメーターの右側から */
 body.is-unko .telop { left: 140px; right: 2%; }
 @media (max-width: 640px) { body.is-unko .telop { left: 92px; } }
+
+/* =========================================================
+ * v1.5.0 規約同意・使い方・家族／友人への限定公開
+ * ========================================================= */
+.tab { font-size: 0.88rem; }
+@media (max-width: 400px) { .tab { font-size: 0.8rem; padding-left: 2px; padding-right: 2px; } }
+
+.link-btn {
+  background: none;
+  border: 0;
+  padding: 4px 0;
+  color: var(--amber);
+  font: inherit;
+  font-size: 0.88rem;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+.auth-links-sub { margin-top: 6px; }
+.auth-links-sub button { font-size: 0.82rem; }
+
+/* 同意チェック */
+.agree {
+  margin: 0;
+  padding: 12px 14px 8px;
+  border: 1px solid var(--velvet-3);
+  border-radius: var(--radius);
+  background: rgba(28, 8, 23, .55);
+}
+.agree legend { padding: 0 6px; font-size: 0.85rem; font-weight: 700; color: var(--cream); }
+.agree .check { margin: 8px 0; color: var(--cream); align-items: flex-start; line-height: 1.5; }
+.agree .check input { flex: 0 0 auto; margin-top: 2px; }
+.agree .agree-all { padding-top: 10px; border-top: 1px dashed var(--velvet-3); color: var(--amber); font-weight: 700; }
+
+/* 使い方・規約ダイアログ */
+.dlg-wide { width: min(94vw, 640px); max-height: 88vh; overflow-y: auto; }
+.doc { line-height: 1.75; }
+.doc h3 { margin: 22px 0 6px; font-size: 1rem; color: var(--amber); }
+.doc ul, .doc ol { margin: 6px 0 4px; padding-left: 1.3em; }
+.doc li { margin: 4px 0; }
+.doc-date { font-size: 0.82rem; color: var(--mute); }
+.doc details {
+  margin: 10px 0;
+  border-radius: var(--radius);
+  background: var(--ink);
+  padding: 2px 14px;
+}
+.doc summary { cursor: pointer; padding: 12px 0; font-weight: 700; }
+.doc details[open] { padding-bottom: 10px; }
+.doc details[open] summary { color: var(--amber); }
+.doc-links { margin-top: 14px !important; }
+.doc .dlg-actions { margin-top: 18px; }
+
+/* 共有タブ */
+.share-block { padding: 16px 0; border-top: 1px solid rgba(246, 234, 219, 0.08); }
+.share-block:first-of-type { border-top: 0; padding-top: 4px; }
+.share-h-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+.share-h { margin: 0; font-size: 1.02rem; }
+.member-form { display: grid; gap: 10px; }
+.member-form-row { display: grid; grid-template-columns: 1fr 7.5em; gap: 10px; }
+.member-list, .pub-list { list-style: none; margin: 12px 0 0; padding: 0; }
+.member-row, .pub-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 0;
+  border-bottom: 1px solid rgba(246, 234, 219, 0.06);
+}
+.member-meta, .pub-meta { flex: 1 1 auto; min-width: 0; }
+.member-name { margin: 0; font-weight: 700; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; overflow-wrap: anywhere; }
+.member-mail { margin: 2px 0 0; font-size: 0.8rem; color: var(--mute); overflow-wrap: anywhere; }
+.member-row.is-off .member-name, .member-row.is-off .member-mail { opacity: .55; }
+.rel-chip { font-size: 0.72rem; font-weight: 700; padding: 1px 8px; border-radius: 99px; background: var(--velvet-3); color: var(--cream); }
+.rel-family { background: rgba(232, 93, 142, .2); color: #FFB3CD; }
+.rel-friend { background: rgba(123, 230, 238, .16); color: var(--telop); }
+
+.pub-tools { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.pub-bulk { display: flex; gap: 8px; }
+.pub-state { font-size: 0.78rem; font-weight: 700; color: var(--mute); min-width: 3em; text-align: right; }
+.pub-row.is-public .pub-state { color: var(--telop); }
+.pub-row .song-title { font-size: 0.95rem; }
+
+/* マイリストの公開ボタン：鍵のない「公開中」は水色の縁取りで区別 */
+.pub-chip[aria-pressed="false"] { color: var(--mute); }
+.pub-chip[aria-pressed="true"] { background: rgba(123, 230, 238, .14); color: var(--telop); border-color: rgba(123, 230, 238, .5); }
+
+.shared-group { margin-top: 12px; padding: 12px 14px; border-radius: var(--radius); background: var(--ink); }
+.shared-group.is-focused { box-shadow: inset 0 0 0 2px var(--amber); }
+.shared-owner { margin: 0 0 4px; font-size: 0.98rem; display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+
+/* 送るダイアログ */
+.btn-line { background: #06C755; color: #fff; border-color: transparent; }
+.btn-line:hover:not(:disabled) { background: #05B34C; }
+.share-what { font-weight: 700; font-size: 1.02rem; overflow-wrap: anywhere; }
+.share-warn {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border-left: 3px solid var(--amber);
+  background: rgba(244, 185, 66, .1);
+  font-size: 0.9rem;
+}
+.share-warn p { margin: 0 0 8px; }
+.share-text { font-size: 0.92rem; line-height: 1.6; }
+.share-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.share-actions .btn { flex: 1 1 140px; white-space: nowrap; }
+.share-actions .btn-line { flex-basis: 100%; min-height: 50px; font-size: 1.05rem; }
+.pub-row .btn, .member-row .btn { white-space: nowrap; flex: 0 0 auto; }
