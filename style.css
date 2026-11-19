@@ -1297,3 +1297,7 @@ body.is-unko .telop { left: 140px; right: 2%; }
 .share-actions .btn { flex: 1 1 140px; white-space: nowrap; }
 .share-actions .btn-line { flex-basis: 100%; min-height: 50px; font-size: 1.05rem; }
 .pub-row .btn, .member-row .btn { white-space: nowrap; flex: 0 0 auto; }
+
+/* Geminiモデル選択：長い名前でもヘッダーが崩れないよう幅を抑える */
+#sel-model { max-width: 11.5em; text-overflow: ellipsis; }
+@media (max-width: 480px) { #sel-model { max-width: 9em; } }

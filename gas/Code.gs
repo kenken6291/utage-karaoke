@@ -14,8 +14,14 @@
  *    PEPPER           (setup() で自動生成。後から変更しないこと)
  *    APP_URL          (任意：メールに載せるURL)
  *    SPREADSHEET_ID   (任意：スタンドアロンGASの場合)
- *    TEXT_MODEL       (任意：既定 gemini-2.5-flash)
+ *    TEXT_MODEL       (任意：自動モード時に使うモデル。未設定なら汎用の最新モデル)
  *    TTS_MODEL        (任意：既定 gemini-2.5-flash-preview-tts)
+ *
+ *  Geminiモデルの決め方（文章生成）:
+ *    1. 画面の「AI」で選ばれたモデル（config.js の GEMINI_MODEL_OPTIONS）
+ *    2. スクリプトプロパティ TEXT_MODEL
+ *    3. 汎用の最新モデル FALLBACK_TEXT_MODELS を先頭から順に試す
+ *    指定モデルが廃止・未公開・名前違いなら、自動で 3 に切り替えて続行する
  *    VOICE_MAMA / VOICE_DJ / VOICE_PRO (任意：TTSボイス名の上書き)
  *    AI_DAILY_LIMIT   (任意：1ユーザーあたりAI呼び出し上限 既定300)
  * =========================================================
@@ -23,8 +29,19 @@
 
 const APP_NAME = 'UTAGE';
 // サーバー側のバージョン：Code.gs を直したら上げて「新バージョン」で再デプロイ
-const APP_VERSION = '1.5.0';
-const APP_UPDATED = '2026-11-05';
+const APP_VERSION = '1.6.0';
+const APP_UPDATED = '2026-11-19';
+// 指定なし・該当なしの時に使う汎用の最新モデル（先頭から順に試す）
+//   gemini-flash-latest : Googleが常に最新の汎用モデルへ差し替えるエイリアス
+//   gemini-4-hydrogen   : 2026年11月時点の汎用最新モデル（日々の暮らしをサポート）
+//   gemini-3.8-flash    : 最終的な保険
+const FALLBACK_TEXT_MODELS = ['gemini-flash-latest', 'gemini-4-hydrogen', 'gemini-3.8-flash'];
+// TTS（音声）は文章用とは別モデル。該当がなければ順に試す
+const FALLBACK_TTS_MODELS = ['gemini-2.5-flash-preview-tts', 'gemini-2.5-flash-tts', 'gemini-2.5-pro-preview-tts'];
+const GEMINI_MODEL_PATTERN = /^gemini-[a-z0-9][a-z0-9.\-]{0,60}$/;
+// 1回のリクエスト中だけ使う値（doPost で設定）
+let REQ_MODEL_ = '';
+let USED_MODEL_ = '';
 // 規約の版：文面を大きく変えたら日付を上げる（既存会員にも再同意を求める）
 const TERMS_VERSION = '2026-11-05';
 const SHEETS = { USERS: 'users', FAVS: 'favorites', SHARES: 'shares' };
@@ -86,6 +103,8 @@ function doPost(e) {
     return json_({ ok: false, error: 'リクエストの形式が正しくありません' });
   }
   const action = String(req.action || '');
+  REQ_MODEL_ = resolveTextModel_(req.model);
+  USED_MODEL_ = '';
 
   const PUBLIC = {
     version: version_,
@@ -121,7 +140,7 @@ function doPost(e) {
   };
 
   try {
-    if (PUBLIC[action]) return json_(PUBLIC[action](req));
+    if (PUBLIC[action]) return json_(withModel_(PUBLIC[action](req)));
     if (!PRIVATE[action]) throw appError_('不明な操作です: ' + action);
     const sess = requireSession_(req.token);
     if (sess.mustReset && ['setPassword', 'logout', 'me'].indexOf(action) === -1) {
@@ -130,7 +149,7 @@ function doPost(e) {
     if (sess.needTerms && ['agreeTerms', 'setPassword', 'logout', 'me'].indexOf(action) === -1) {
       throw appError_('利用規約への同意が必要です', 'NEED_TERMS');
     }
-    return json_(PRIVATE[action](req, sess));
+    return json_(withModel_(PRIVATE[action](req, sess)));
   } catch (err) {
     console.error(action, err && err.stack ? err.stack : err);
     return json_({ ok: false, error: (err && err.message) || String(err), code: (err && err.code) || '' });
@@ -141,7 +160,20 @@ function doPost(e) {
  * バージョン
  * ------------------------------------------------------- */
 function version_() {
-  return { ok: true, app: APP_NAME, version: APP_VERSION, updated: APP_UPDATED };
+  return {
+    ok: true, app: APP_NAME, version: APP_VERSION, updated: APP_UPDATED,
+    defaultModel: resolveTextModel_(''), fallbackModels: FALLBACK_TEXT_MODELS
+  };
+}
+
+/** AIを使った応答に、実際に使ったモデル名を添える（画面のバージョン欄に表示） */
+function withModel_(out) {
+  if (out && typeof out === 'object' && USED_MODEL_) {
+    out.model = USED_MODEL_;
+    out.requestedModel = REQ_MODEL_;
+    out.fallback = USED_MODEL_ !== REQ_MODEL_;
+  }
+  return out;
 }
 
 /* ---------------------------------------------------------
@@ -1116,39 +1148,91 @@ function ytSearchUrl_(q, n, key) {
 /* ---------------------------------------------------------
  * Gemini 呼び出し
  * ------------------------------------------------------- */
+/** 使う文章モデルを決める：画面の指定 → TEXT_MODEL → 汎用の最新 */
+function resolveTextModel_(requested) {
+  const req = String(requested || '').trim().toLowerCase();
+  if (req && GEMINI_MODEL_PATTERN.test(req)) return req;
+  const prop = String(prop_('TEXT_MODEL') || '').trim().toLowerCase();
+  if (prop && GEMINI_MODEL_PATTERN.test(prop)) return prop;
+  return FALLBACK_TEXT_MODELS[0];
+}
+
+/** 指定モデル → 汎用の最新モデル の順に並べた候補（重複なし） */
+function modelCandidates_(first, fallbacks) {
+  const list = [first].concat(fallbacks);
+  return list.filter(function (m, i) { return m && list.indexOf(m) === i; });
+}
+
+/** モデルが存在しない・使えない時のエラーか */
+function isModelNotFound_(code, msg) {
+  if (code === 404) return true;
+  if (code === 400 || code === 403) {
+    return /not found|is not supported|NOT_FOUND|unknown model|invalid model|does not exist|no longer available|deprecated/i.test(msg);
+  }
+  return false;
+}
+
+/** generateContent を1回呼ぶ（混雑時は1回だけ再試行） */
+function callGemini_(model, key, body) {
+  let code = 0, data = {}, msg = '';
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const res = UrlFetchApp.fetch(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(model) + ':generateContent',
+      {
+        method: 'post', contentType: 'application/json', muteHttpExceptions: true,
+        headers: { 'x-goog-api-key': key }, payload: JSON.stringify(body)
+      }
+    );
+    code = res.getResponseCode();
+    try { data = JSON.parse(res.getContentText()); } catch (e) { data = {}; }
+    msg = data.error && data.error.message ? data.error.message : res.getContentText().substring(0, 200);
+    if ([429, 500, 503].indexOf(code) === -1 || attempt === 1) break;
+    Utilities.sleep(800);
+  }
+  return { code: code, data: data, msg: msg };
+}
+
 function geminiText_(systemText, userText, opts) {
   opts = opts || {};
   const key = prop_('GEMINI_API_KEY');
   if (!key) throw appError_('GEMINI_API_KEY が未設定です（管理者向け）');
-  const model = prop_('TEXT_MODEL') || 'gemini-2.5-flash';
-  const body = {
-    systemInstruction: { parts: [{ text: systemText }] },
-    contents: [{ role: 'user', parts: [{ text: userText }] }],
-    generationConfig: {
-      temperature: opts.temperature === undefined ? 1.0 : opts.temperature,
-      maxOutputTokens: opts.maxTokens || 2048
-    }
-  };
-  if (opts.json) {
-    body.generationConfig.responseMimeType = 'application/json';
-    if (opts.schema) body.generationConfig.responseSchema = opts.schema;
-  }
-  // 2.5 Flash は思考をオフにして応答を速くする
-  if (/2\.5-flash/.test(model)) body.generationConfig.thinkingConfig = { thinkingBudget: 0 };
+  const candidates = modelCandidates_(REQ_MODEL_ || resolveTextModel_(''), FALLBACK_TEXT_MODELS);
 
-  const res = UrlFetchApp.fetch(
-    'https://generativelanguage.googleapis.com/v1beta/models/' + model + ':generateContent',
-    {
-      method: 'post', contentType: 'application/json', muteHttpExceptions: true,
-      headers: { 'x-goog-api-key': key }, payload: JSON.stringify(body)
+  let r = null, model = '';
+  for (let i = 0; i < candidates.length; i++) {
+    model = candidates[i];
+    const is25 = /^gemini-2\./.test(model);
+    const body = {
+      systemInstruction: { parts: [{ text: systemText }] },
+      contents: [{ role: 'user', parts: [{ text: userText }] }],
+      generationConfig: {
+        temperature: opts.temperature === undefined ? 1.0 : opts.temperature,
+        // 3系以降は「考える」分のトークンも上限に含まれるため多めに取る（JSONの途中切れ防止）
+        maxOutputTokens: is25 ? (opts.maxTokens || 2048) : Math.max(opts.maxTokens || 2048, 8192)
+      }
+    };
+    if (opts.json) {
+      body.generationConfig.responseMimeType = 'application/json';
+      if (opts.schema) body.generationConfig.responseSchema = opts.schema;
     }
-  );
-  const code = res.getResponseCode();
-  const data = JSON.parse(res.getContentText());
-  if (code !== 200) {
-    throw appError_('Gemini APIエラー(' + code + ')：' + (data.error && data.error.message ? data.error.message : ''));
+    // 応答を速くするため思考を抑える（2.5 Flash は予算0、3系以降は low）
+    if (/^gemini-2\.5-flash/.test(model)) body.generationConfig.thinkingConfig = { thinkingBudget: 0 };
+    else if (!is25) body.generationConfig.thinkingConfig = { thinkingLevel: 'low' };
+
+    r = callGemini_(model, key, body);
+    // thinkingLevel 非対応のモデルなら、思考設定を外してもう一度
+    if (r.code === 400 && body.generationConfig.thinkingConfig && /thinking/i.test(r.msg)) {
+      delete body.generationConfig.thinkingConfig;
+      r = callGemini_(model, key, body);
+    }
+    if (!isModelNotFound_(r.code, r.msg)) break;
+    console.warn('Geminiモデル「' + model + '」が使えないため次の候補に切り替えます：' + r.msg);
   }
-  const cand = data.candidates && data.candidates[0];
+  if (r.code !== 200) {
+    throw appError_('Gemini APIエラー(' + r.code + ', ' + model + ')：' + r.msg);
+  }
+  USED_MODEL_ = model;
+  const cand = r.data.candidates && r.data.candidates[0];
   const parts = cand && cand.content && cand.content.parts ? cand.content.parts : [];
   return parts.filter(function (p) { return p.text && !p.thought; }).map(function (p) { return p.text; }).join('').trim();
 }
@@ -1156,7 +1240,6 @@ function geminiText_(systemText, userText, opts) {
 function geminiTts_(text, character) {
   const key = prop_('GEMINI_API_KEY');
   if (!key) throw appError_('GEMINI_API_KEY が未設定です（管理者向け）');
-  const model = prop_('TTS_MODEL') || 'gemini-2.5-flash-preview-tts';
   const p = PERSONAS[character] || PERSONAS.mama;
   const voice = prop_('VOICE_' + String(character).toUpperCase()) || p.voice;
 
@@ -1171,20 +1254,19 @@ function geminiTts_(text, character) {
       speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } }
     }
   };
-  const res = UrlFetchApp.fetch(
-    'https://generativelanguage.googleapis.com/v1beta/models/' + model + ':generateContent',
-    {
-      method: 'post', contentType: 'application/json', muteHttpExceptions: true,
-      headers: { 'x-goog-api-key': key }, payload: JSON.stringify(body)
-    }
-  );
-  const code = res.getResponseCode();
-  const data = JSON.parse(res.getContentText());
-  if (code !== 200) {
-    throw appError_('Gemini TTSエラー(' + code + ')：' + (data.error && data.error.message ? data.error.message : ''));
+  const candidates = modelCandidates_(String(prop_('TTS_MODEL') || '').trim() || FALLBACK_TTS_MODELS[0], FALLBACK_TTS_MODELS);
+  let r = null, model = '';
+  for (let i = 0; i < candidates.length; i++) {
+    model = candidates[i];
+    r = callGemini_(model, key, body);
+    if (!isModelNotFound_(r.code, r.msg)) break;
+    console.warn('TTSモデル「' + model + '」が使えないため次の候補に切り替えます：' + r.msg);
   }
-  const parts = (data.candidates && data.candidates[0] && data.candidates[0].content && data.candidates[0].content.parts) || [];
-  const inline = parts.map(function (p) { return p.inlineData; }).filter(Boolean)[0];
+  if (r.code !== 200) {
+    throw appError_('Gemini TTSエラー(' + r.code + ', ' + model + ')：' + r.msg);
+  }
+  const parts = (r.data.candidates && r.data.candidates[0] && r.data.candidates[0].content && r.data.candidates[0].content.parts) || [];
+  const inline = parts.map(function (x) { return x.inlineData; }).filter(Boolean)[0];
   if (!inline || !inline.data) throw appError_('音声データが返されませんでした');
   // 例: mimeType = "audio/L16;codec=pcm;rate=24000"（フロントでPCM→AudioBufferに変換）
   return { data: inline.data, mimeType: inline.mimeType || 'audio/L16;rate=24000' };
@@ -1407,9 +1489,22 @@ function checkConfig() {
 }
 
 function testGemini() {
-  console.log('TEXT: ' + geminiText_('短く答えてください。', 'こんにちは'));
+  console.log('TEXT: ' + geminiText_('短く答えてください。', 'こんにちは') + '（使用モデル: ' + USED_MODEL_ + '）');
   const a = geminiTts_('いらっしゃい。今夜は何を歌うの？', 'mama');
   console.log('TTS: ' + a.mimeType + ' / base64長 ' + a.data.length);
+}
+
+/** 画面の各モデルが使えるか確認（スクリプトエディタから実行） */
+function testModels() {
+  ['', 'gemini-4-hydrogen', 'gemini-4-neon', 'gemini-4-carbon', 'gemini-4-argon', 'gemini-3.8-flash', 'gemini-3.5-flash']
+    .forEach(function (m) {
+      REQ_MODEL_ = resolveTextModel_(m);
+      USED_MODEL_ = '';
+      try {
+        geminiText_('一言で答えてください。', 'こんにちは');
+        console.log((m || '自動') + ' → ' + USED_MODEL_ + (USED_MODEL_ !== REQ_MODEL_ ? '（自動切替）' : ''));
+      } catch (e) { console.log((m || '自動') + ' → エラー: ' + e.message); }
+    });
 }
 
 function testSpeechText() {

@@ -87,8 +87,8 @@ utage-karaoke/
 | `GEMINI_API_KEY` | ○ | Google AI Studio で発行したキー |
 | `YOUTUBE_API_KEY` | ○ | YouTube Data API v3 のキー（既存の minna-aso プロジェクトのキーも流用可） |
 | `APP_URL` | | 例 `https://kenken6291.github.io/utage-karaoke/`（メール本文に載る） |
-| `TEXT_MODEL` | | セリフ生成モデル。既定 `gemini-2.5-flash`。より新しい Flash 系があれば差し替え可 |
-| `TTS_MODEL` | | 音声合成モデル。既定 `gemini-2.5-flash-preview-tts`。新しいTTSモデル名に差し替え可 |
+| `TEXT_MODEL` | | 自動モード時のセリフ生成モデル。未設定なら汎用の最新（`gemini-flash-latest` → `gemini-4-hydrogen` → `gemini-3.8-flash` の順に試す） |
+| `TTS_MODEL` | | 音声合成モデル。既定 `gemini-2.5-flash-preview-tts`。使えない時は他のTTSモデルに自動で切替 |
 | `VOICE_MAMA` / `VOICE_DJ` / `VOICE_PRO` | | ボイス名の上書き（既定 Sulafat / Fenrir / Charon） |
 | `AI_DAILY_LIMIT` | | 1人あたりのAI呼び出し上限（既定300） |
 | `SPREADSHEET_ID` | | スタンドアロンのGASで作った場合のみ |
@@ -137,7 +137,15 @@ YouTube APIの消費目安：YouTube検索1回・AI選曲の曲を1曲「歌う�
 
 ## 4. バージョン管理
 
-ログイン画面の下とアプリ画面の右下に「画面 vX.X.X ／ サーバー vX.X.X」が表示されます。
+ログイン画面の下とアプリ画面の右下に「画面 vX.X.X ／ サーバー vX.X.X ／ AI（使用モデル）」が表示されます。
+
+### Geminiモデルの選択
+
+画面上部の「AI」で、セリフ・選曲・講評に使うモデルを選べます（選択はブラウザに保存）。選択肢は `config.js` の `GEMINI_MODEL_OPTIONS` で増減できます。
+
+- 自動モード（汎用の最新）／4 Hydrogen／4 Neon／4 Carbon／4 Argon／3.8 Flash／3.5 Flash
+- 選んだモデルが廃止・未公開・名前違いで使えない時は、GAS側で汎用の最新モデルに自動で切り替えて続行し、画面下に「（〜が使えないため自動で切替）」と出ます
+- 各モデルが使えるかは、スクリプトエディタで `testModels()` を実行するとログで確認できます
 
 | 対象 | 場所 |
 |---|---|

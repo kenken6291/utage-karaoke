@@ -17,7 +17,14 @@ const CONFIG = Object.assign({
   DICTATE_SILENCE_MS: 3000,   // 音声入力：話し終わってからこの時間だまっていたら確定
   DICTATE_MAX_MS: 60000,      // 音声入力：最長の聞き取り時間
   SHARE_BASE_URL: '',         // 共有リンクのURL（空なら今開いているページ）
+  GEMINI_MODEL: '',           // 既定のGeminiモデル（'' = 自動モード）
+  GEMINI_MODEL_OPTIONS: [],
 }, window.APP_CONFIG || {});
+
+// Geminiモデルの選択肢（config.js が古くて空なら自動モードだけ）
+const MODEL_OPTIONS = Array.isArray(CONFIG.GEMINI_MODEL_OPTIONS) && CONFIG.GEMINI_MODEL_OPTIONS.length
+  ? CONFIG.GEMINI_MODEL_OPTIONS
+  : [{ value: '', label: '自動モード（汎用の最新）' }];
 
 // 画面側のバージョンは index.html の <meta name="app-version"> から読む
 const VERSION_META = document.querySelector('meta[name="app-version"]');
@@ -75,6 +82,7 @@ const state = {
   profile: null,
   character: 'mama',
   ttsMode: 'gemini',
+  geminiModel: CONFIG.GEMINI_MODEL || '',
   musicVol: 80,
   preset: 'room',
   favorites: [],
@@ -168,7 +176,7 @@ async function api(action, payload = {}) {
     res = await fetch(CONFIG.GAS_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify({ action, token: state.token, ...payload }),
+      body: JSON.stringify({ action, token: state.token, model: state.geminiModel, ...payload }),
     });
   } catch {
     throw new Error('サーバーに接続できません。通信環境を確認してください');
@@ -182,6 +190,7 @@ async function api(action, payload = {}) {
     e.code = data.code;
     throw e;
   }
+  if (data.model) noteUsedModel(data.model, data.fallback ? data.requestedModel : '');
   return data;
 }
 
@@ -192,7 +201,26 @@ function isGasConfigured() {
 /* ---------------------------------------------------------
  * バージョン情報
  * ------------------------------------------------------- */
-const versionInfo = { server: null, serverUpdated: '', error: '' };
+const versionInfo = { server: null, serverUpdated: '', error: '', defaultModel: '', usedModel: '', fallbackFrom: '' };
+
+function modelLabel(value) {
+  const o = MODEL_OPTIONS.find(x => x.value === value);
+  return o ? o.label : value;
+}
+/** 実際に使ったモデルを記録して表示（指定モデルが使えず切り替わった時はその旨も） */
+function noteUsedModel(model, fallbackFrom) {
+  if (versionInfo.usedModel === model && versionInfo.fallbackFrom === (fallbackFrom || '')) return;
+  versionInfo.usedModel = model;
+  versionInfo.fallbackFrom = fallbackFrom || '';
+  renderVersion();
+}
+function modelText() {
+  if (versionInfo.usedModel) {
+    return `AI ${versionInfo.usedModel}${versionInfo.fallbackFrom ? `（${versionInfo.fallbackFrom} が使えないため自動で切替）` : ''}`;
+  }
+  if (state.geminiModel) return `AI ${state.geminiModel}`;
+  return `AI 自動${versionInfo.defaultModel ? `（${versionInfo.defaultModel}）` : ''}`;
+}
 
 function renderVersion() {
   const front = `画面 v${APP_VERSION}${APP_UPDATED ? `（${APP_UPDATED}）` : ''}`;
@@ -207,7 +235,7 @@ function renderVersion() {
     warn = `<span class="ver-warn">画面とサーバーのバージョンが違います。GASを「新バージョン」で再デプロイしたか、ブラウザの再読み込みで最新の画面になっているか確認してください。</span>`;
   }
   $$('[data-version]').forEach(el => {
-    el.innerHTML = `UTAGE　${esc(front)}　／　${esc(server)}${warn}`;
+    el.innerHTML = `UTAGE　${esc(front)}　／　${esc(server)}　／　${esc(modelText())}${warn}`;
   });
 }
 
@@ -222,6 +250,7 @@ async function loadVersion() {
     const r = await withTimeout(api('version'), 15000);
     versionInfo.server = r.version;
     versionInfo.serverUpdated = r.updated || '';
+    versionInfo.defaultModel = r.defaultModel || '';
   } catch (err) {
     versionInfo.error = '接続できません';
     console.warn('version', err);
@@ -240,7 +269,7 @@ function savePrefs() {
   clearTimeout(prefsTimer);
   prefsTimer = setTimeout(() => {
     localStorage.setItem(CONFIG.PREF_KEY, JSON.stringify({
-      ttsMode: state.ttsMode, musicVol: state.musicVol, preset: state.preset, fx: MicFx.p,
+      ttsMode: state.ttsMode, geminiModel: state.geminiModel, musicVol: state.musicVol, preset: state.preset, fx: MicFx.p,
       naviHidden: state.naviHidden,
       goEra: $('#sel-go-era')?.value || '', goVocal: $('#sel-go-vocal')?.value || '',
     }));
@@ -2491,6 +2520,23 @@ function bindApp() {
     api('updateProfile', { character: state.character }).catch(() => {});
   });
 
+  // Geminiモデル（セリフ・選曲・講評に使う）
+  const selModel = $('#sel-model');
+  selModel.innerHTML = MODEL_OPTIONS.map(o => `<option value="${esc(o.value)}">${esc(o.label)}</option>`).join('');
+  if (!MODEL_OPTIONS.some(o => o.value === state.geminiModel)) state.geminiModel = MODEL_OPTIONS[0].value;
+  selModel.value = state.geminiModel;
+  selModel.addEventListener('change', e => {
+    state.geminiModel = e.target.value;
+    versionInfo.usedModel = '';
+    versionInfo.fallbackFrom = '';
+    renderVersion();
+    savePrefs();
+    // 先読み済みのセリフは前のモデルで作られているので作り直す
+    state.prefetch = {};
+    if (state.song) state.prefetch.intro = fetchLine('intro');
+    toast(`AIモデル：${modelLabel(state.geminiModel)}`);
+  });
+
   $('#sel-tts').value = state.ttsMode;
   $('#sel-tts').addEventListener('change', e => {
     state.ttsMode = e.target.value;
@@ -2526,6 +2572,9 @@ function bindApp() {
 async function init() {
   const prefs = loadPrefs();
   if (prefs.ttsMode) state.ttsMode = prefs.ttsMode;
+  if (typeof prefs.geminiModel === 'string' && MODEL_OPTIONS.some(o => o.value === prefs.geminiModel)) {
+    state.geminiModel = prefs.geminiModel;
+  }
   if (typeof prefs.musicVol === 'number') state.musicVol = prefs.musicVol;
   if (prefs.preset) state.preset = prefs.preset;
   if (prefs.fx) Object.assign(MicFx.p, prefs.fx);
