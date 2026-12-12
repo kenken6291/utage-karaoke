@@ -1301,3 +1301,10 @@ body.is-unko .telop { left: 140px; right: 2%; }
 /* Geminiモデル選択：長い名前でもヘッダーが崩れないよう幅を抑える */
 #sel-model { max-width: 11.5em; text-overflow: ellipsis; }
 @media (max-width: 480px) { #sel-model { max-width: 9em; } }
+
+/* 曲の種類（カラオケ音源／原曲・MVもOK） v1.7.0 */
+.song-mode { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; margin-top: 12px; }
+.song-mode-label { font-size: 0.88rem; color: var(--mute); font-weight: 700; }
+.song-mode .seg-btn { padding: 7px 12px; font-size: 0.9rem; min-height: 36px; }
+.song-mode-hint { flex-basis: 100%; margin: 0; font-size: 0.82rem; color: var(--mute); line-height: 1.5; }
+.mode-chip { display: inline-block; margin-left: 6px; padding: 1px 8px; border-radius: 99px; font-size: 0.78rem; font-weight: 700; background: var(--velvet-3); color: var(--cream); vertical-align: middle; }

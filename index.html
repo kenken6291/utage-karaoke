@@ -5,13 +5,13 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#2A0E22">
   <!-- 画面のバージョン：更新したら content と下の ?v= をそろえて上げる -->
-  <meta name="app-version" content="1.6.0" data-updated="2026-11-19">
+  <meta name="app-version" content="1.7.0" data-updated="2026-12-13">
   <title>UTAGE — YouTubeカラオケ</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Mochiy+Pop+One&family=Zen+Kaku+Gothic+New:wght@400;500;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css?v=1.6.0">
+  <link rel="stylesheet" href="style.css?v=1.7.0">
 </head>
 <body>
 
@@ -291,6 +291,15 @@
           </div>
           <p id="dictate-state" class="dictate-state" aria-live="polite" hidden></p>
 
+          <div class="song-mode">
+            <span class="song-mode-label">曲の種類</span>
+            <div class="seg" role="group" aria-label="曲の種類">
+              <button type="button" class="seg-btn" data-songmode="karaoke" aria-pressed="true">🎤 カラオケ音源</button>
+              <button type="button" class="seg-btn" data-songmode="any" aria-pressed="false">🎵 原曲・MVもOK</button>
+            </div>
+            <p class="song-mode-hint" data-songmode-hint></p>
+          </div>
+
           <div class="filters">
             <label class="mini-field">年代
               <select id="sel-era" name="era">
@@ -319,7 +328,6 @@
             <button type="submit" class="btn btn-primary">AIで選曲</button>
             <button type="button" id="btn-yt-search" class="btn">YouTubeで検索</button>
           </div>
-          <label class="check"><input id="chk-karaoke" type="checkbox" checked> YouTube検索に「カラオケ」を付ける</label>
           <p class="hint">マイクボタンで話すと、そのままAIが選曲します（例：「80年代の女性ボーカルで明るい曲」）。言葉の間があいても聞き続け、話し終わって3秒ほどで選曲します。すぐ選曲したいときはマイクボタンをもう一度。年代・ボーカルの指定はAI選曲で使われます。</p>
         </form>
 
@@ -499,6 +507,14 @@
 
         <div class="go-conditions">
           <p class="go-cond-title">選曲の条件（なくてもOK）</p>
+          <div class="song-mode">
+            <span class="song-mode-label">曲の種類</span>
+            <div class="seg" role="group" aria-label="曲の種類">
+              <button type="button" class="seg-btn" data-songmode="karaoke" aria-pressed="true">🎤 カラオケ音源</button>
+              <button type="button" class="seg-btn" data-songmode="any" aria-pressed="false">🎵 原曲・MVもOK</button>
+            </div>
+            <p class="song-mode-hint" data-songmode-hint></p>
+          </div>
           <div class="filters">
             <label class="mini-field">年代
               <select id="sel-go-era">
@@ -703,6 +719,7 @@
       <summary>曲さがし（AI選曲・YouTube検索・声で入力）</summary>
       <ul>
         <li>「AIで選曲」：キーワード・年代・ボーカルから、カラオケ定番曲を選びます。</li>
+        <li>「曲の種類」：「🎤 カラオケ音源」はカラオケ用の動画だけ、「🎵 原曲・MVもOK」は歌手の公式MV・ライブ映像・洋楽・アニメ・ゲーム・クラシック・インストなど、カラオケ用でない曲も選べます（お出かけの選曲にも反映、端末に記憶）。</li>
         <li>「YouTubeで検索」：動画を直接さがします。YouTubeのURLを貼ってもセットできます。</li>
         <li>マイクボタン：話した言葉で選曲します。言葉の間があいても聞き続け、話し終わって3秒ほどで選曲します。すぐ選曲したいときは、マイクボタンをもう一度押します。</li>
         <li>候補にチェックを入れて、まとめてマイリストに登録できます。</li>
@@ -774,9 +791,9 @@
 
 <div id="toast" class="toast" role="status" hidden></div>
 
-<script src="config.js?v=1.6.0"></script>
-<script src="app.js?v=1.6.0"></script>
-<script src="tabi.js?v=1.6.0"></script>
+<script src="config.js?v=1.7.0"></script>
+<script src="app.js?v=1.7.0"></script>
+<script src="tabi.js?v=1.7.0"></script>
 <script src="https://www.youtube.com/iframe_api"></script>
 </body>
 </html>

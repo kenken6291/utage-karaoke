@@ -90,6 +90,7 @@ const state = {
   searchResults: [],
   aiResults: [],
   resultMode: 'none',  // 'youtube' | 'ai'
+  songMode: 'karaoke', // 'karaoke'=カラオケ音源だけ | 'any'=原曲・MVなどカラオケ用でない曲もOK
   aiCondition: '',
   dictating: false,
   naviHidden: false,
@@ -176,7 +177,7 @@ async function api(action, payload = {}) {
     res = await fetch(CONFIG.GAS_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify({ action, token: state.token, model: state.geminiModel, ...payload }),
+      body: JSON.stringify({ action, token: state.token, model: state.geminiModel, songMode: state.songMode, ...payload }),
     });
   } catch {
     throw new Error('サーバーに接続できません。通信環境を確認してください');
@@ -270,7 +271,7 @@ function savePrefs() {
   prefsTimer = setTimeout(() => {
     localStorage.setItem(CONFIG.PREF_KEY, JSON.stringify({
       ttsMode: state.ttsMode, geminiModel: state.geminiModel, musicVol: state.musicVol, preset: state.preset, fx: MicFx.p,
-      naviHidden: state.naviHidden,
+      naviHidden: state.naviHidden, songMode: state.songMode,
       goEra: $('#sel-go-era')?.value || '', goVocal: $('#sel-go-vocal')?.value || '',
     }));
   }, 300);
@@ -1251,8 +1252,39 @@ function isInMylist(song) {
   return state.favorites.some(f => normKey(f.title, f.artist) === k || (song.videoId && f.videoId === song.videoId));
 }
 
+/* 曲の種類：カラオケ音源だけ／原曲・MVなどカラオケ用でない曲もOK
+ *  曲さがし・お出かけの両方に同じ切り替えがあり、どちらで変えても連動する。
+ *  サーバーには api() が毎回 songMode を送る（AI選曲・動画さがし・お出かけ選曲に反映） */
+const SONG_MODE_HINT = {
+  karaoke: 'カラオケ用の動画（歌詞テロップ付き・ボーカルなし）を優先して探します。',
+  any: '歌手の公式MV・ライブ映像・洋楽・アニメ/ゲーム曲・クラシック・インストなど、カラオケ用でない曲も選べます。原曲は歌声入りなので、一緒に歌ったり聴いて楽しむ時に。',
+};
+function renderSongMode() {
+  $$('[data-songmode]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.songmode === state.songMode)));
+  $$('[data-songmode-hint]').forEach(p => { p.textContent = SONG_MODE_HINT[state.songMode] || ''; });
+}
+function setSongMode(mode) {
+  if (mode !== 'karaoke' && mode !== 'any') return;
+  if (state.songMode === mode) return;
+  state.songMode = mode;
+  renderSongMode();
+  savePrefs();
+  toast(mode === 'any'
+    ? '原曲・MVもOKモードにしました（カラオケ用でない曲も選べます）'
+    : 'カラオケ音源モードにしました');
+}
+function bindSongMode() {
+  document.addEventListener('click', e => {
+    const b = e.target.closest('[data-songmode]');
+    if (!b) return;
+    e.preventDefault();
+    setSongMode(b.dataset.songmode);
+  });
+}
+
 function bindSearch() {
   const form = $('#form-search');
+  bindSongMode();
 
   // Enter・「AIで選曲」ボタン：URLならそのままセット、それ以外はAI選曲
   form.addEventListener('submit', e => {
@@ -1327,6 +1359,7 @@ async function runAiPick() {
   try {
     const r = await withTimeout(api('aiPickSongs', { keyword, era, vocal, count: 10 }), 45000);
     state.aiCondition = r.condition || '';
+    state.aiMode = state.songMode;
     state.aiResults = (r.songs || []).map(s => ({ ...s, checked: false, registered: isInMylist(s), videoId: '' }));
     state.resultMode = 'ai';
     renderSearch();
@@ -1348,7 +1381,7 @@ async function runYouTubeSearch(q) {
   list.innerHTML = '<li class="empty">検索中…</li>';
   btn.disabled = true;
   try {
-    const r = await api('searchVideos', { q, karaoke: $('#chk-karaoke').checked });
+    const r = await api('searchVideos', { q, karaoke: state.songMode === 'karaoke' });
     state.searchResults = r.items;
     state.resultMode = 'youtube';
     renderSearch();
@@ -1367,7 +1400,7 @@ async function ensureVideo(song, btn) {
   try {
     const r = await api('resolveVideos', { songs: [{ title: song.title, artist: song.artist }] });
     const v = r.songs?.[0]?.videoId;
-    if (!v) { toast('カラオケ動画が見つかりませんでした。「YouTubeで検索」も試してください', 'error'); return false; }
+    if (!v) { toast(`${state.songMode === 'any' ? '動画' : 'カラオケ動画'}が見つかりませんでした。「YouTubeで検索」も試してください`, 'error'); return false; }
     song.videoId = v;
     return true;
   } catch (err) {
@@ -1384,7 +1417,7 @@ function renderSearch() {
 
   if (state.resultMode === 'ai') {
     head.hidden = false;
-    head.innerHTML = `AI選曲 <strong>${state.aiResults.length}曲</strong>${state.aiCondition ? `　条件：${esc(state.aiCondition)}` : ''}`;
+    head.innerHTML = `AI選曲 <strong>${state.aiResults.length}曲</strong>${state.aiMode === 'any' ? '<span class="mode-chip">原曲・MVもOK</span>' : ''}${state.aiCondition ? `　条件：${esc(state.aiCondition)}` : ''}`;
     if (!state.aiResults.length) {
       list.innerHTML = '<li class="empty">条件に合う曲が見つかりませんでした。キーワードや条件を変えてみてください。</li>';
       $('#pick-bar').hidden = true;
@@ -2579,6 +2612,7 @@ async function init() {
   if (prefs.preset) state.preset = prefs.preset;
   if (prefs.fx) Object.assign(MicFx.p, prefs.fx);
   state.naviHidden = !!prefs.naviHidden;
+  if (prefs.songMode === 'any' || prefs.songMode === 'karaoke') state.songMode = prefs.songMode;
   if (prefs.goEra) $('#sel-go-era').value = prefs.goEra;
   if (prefs.goVocal) $('#sel-go-vocal').value = prefs.goVocal;
 
@@ -2588,6 +2622,7 @@ async function init() {
   bindApp();
   syncSliders();
   applyNaviVisibility();
+  renderSongMode();
   renderMicUI();
   renderNow();
   pickJaVoice();
