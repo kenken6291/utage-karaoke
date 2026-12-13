@@ -87,6 +87,17 @@ const state = {
   preset: 'room',
   favorites: [],
   favFilter: 'all',
+  favType: 'all',      // マイリストの「曲の種類」絞り込み
+  lists: [{ id: 'default', name: 'マイリスト', isDefault: true }],
+  maxLists: 30,
+  maxPerList: 200,
+  curList: 'default',  // 表示中のマイリスト
+  targetList: 'default', // 曲さがし・お出かけからの登録先
+  favChecked: new Set(), // 「選曲」で流す曲（チェック）
+  playMode: 'order',   // 'pick' | 'order' | 'shuffle'
+  playTalk: false,
+  playLoop: false,
+  queue: null,         // 連続再生 {items, idx, mode, talk, loop, listName}
   searchResults: [],
   aiResults: [],
   resultMode: 'none',  // 'youtube' | 'ai'
@@ -272,6 +283,7 @@ function savePrefs() {
     localStorage.setItem(CONFIG.PREF_KEY, JSON.stringify({
       ttsMode: state.ttsMode, geminiModel: state.geminiModel, musicVol: state.musicVol, preset: state.preset, fx: MicFx.p,
       naviHidden: state.naviHidden, songMode: state.songMode,
+      curList: state.curList, playMode: state.playMode, playTalk: state.playTalk, playLoop: state.playLoop,
       goEra: $('#sel-go-era')?.value || '', goVocal: $('#sel-go-vocal')?.value || '',
     }));
   }, 300);
@@ -1002,6 +1014,8 @@ window.onYouTubeIframeAPIReady = function () {
           ? 'この動画は外部サイトでの再生が許可されていません。別の動画を選んでください'
           : 'この動画を再生できませんでした。別の動画を選んでください';
         toast(msg, 'error');
+        // 連続再生中なら、再生できない曲は飛ばして次へ
+        if (state.queue) setTimeout(() => { if (state.queue) queueAdvance(); }, 1500);
       },
     },
   });
@@ -1022,12 +1036,15 @@ function onPlayerState(e) {
   } else if (e.data === YT_STATE.PAUSED) {
     if (state.session) state.session.playing = false;
   } else if (e.data === YT_STATE.ENDED) {
-    finishSong();
+    // 連続再生中なら、採点・講評のあと次の曲へ
+    finishSong().catch(() => {}).finally(() => { if (state.queue) queueAdvance(); });
   }
   updateListening();
 }
 
-function setSong(song) {
+function setSong(song, opts = {}) {
+  // 連続再生の外から曲を選んだら、連続再生は終わり
+  if (state.queue && !opts.fromQueue) stopQueue(true);
   Voice.stop();
   state.song = {
     videoId: song.videoId,
@@ -1037,8 +1054,9 @@ function setSong(song) {
     memo: song.memo || '',
     favId: song.favId || song.id || null,
   };
-  // マイリストにあれば情報を引き継ぐ
-  const fav = state.favorites.find(f => f.videoId === state.song.videoId);
+  // マイリストにあれば情報を引き継ぐ（指定のマイリスト曲 → 同じ動画の曲）
+  const fav = state.favorites.find(f => f.id === state.song.favId && f.videoId === state.song.videoId)
+    || state.favorites.find(f => f.videoId === state.song.videoId);
   if (fav) Object.assign(state.song, { title: fav.title, artist: fav.artist, keyShift: fav.keyShift, memo: fav.memo, favId: fav.id });
 
   state.session = null;
@@ -1224,6 +1242,15 @@ async function finishSong() {
   const songSnap = state.song ? { ...state.song } : null;
   const result = computeScore(s);
   const card = $('#score-card');
+  // 連続再生（ナビなし）：講評は省いて、すぐ次の曲へ
+  if (state.queue && !state.queue.talk) {
+    card.hidden = !result;
+    if (result) {
+      $('#score-num').textContent = result.score.toFixed(3);
+      $('#score-detail').textContent = `歌っていた割合 ${result.voicedPct}%／声量の安定感：${result.stability}`;
+    }
+    return;
+  }
   card.hidden = false;
   $('#score-num').textContent = result ? '…' : '--';
   $('#score-detail').textContent = result ? '採点中' : 'マイクOFFのため採点なし';
@@ -1239,7 +1266,7 @@ async function finishSong() {
   }
   await Voice.say(line.text, line.audio);
   // 運行モード：駅ごとの記録・アナウンス・次の曲へのカウントダウン
-  if (window.Tabi) Tabi.onSongFinished(songSnap, result);
+  if (window.Tabi && !state.queue) Tabi.onSongFinished(songSnap, result);
 }
 
 /* ---------------------------------------------------------
@@ -1247,9 +1274,11 @@ async function finishSong() {
  * ------------------------------------------------------- */
 const normKey = (title, artist) => `${title}|${artist}`.replace(/[\s　]/g, '').toLowerCase();
 
-function isInMylist(song) {
+/** 登録先のリスト（state.targetList）にすでにあるか */
+function isInMylist(song, listId = state.targetList) {
   const k = normKey(song.title, song.artist);
-  return state.favorites.some(f => normKey(f.title, f.artist) === k || (song.videoId && f.videoId === song.videoId));
+  return state.favorites.some(f => f.listId === listId
+    && (normKey(f.title, f.artist) === k || (song.videoId && f.videoId === song.videoId)));
 }
 
 /* 曲の種類：カラオケ音源だけ／原曲・MVなどカラオケ用でない曲もOK
@@ -1345,7 +1374,7 @@ function bindSearch() {
     const item = state.searchResults[idx];
     if (!item) return;
     if (btn.dataset.act === 'set') { setSong({ videoId: item.videoId, title: item.title }); toast('セットしました。「曲紹介から歌う」で始めましょう'); }
-    if (btn.dataset.act === 'fav') openFavDialog({ videoId: item.videoId, title: item.title, artist: '', keyShift: 0, memo: '', isOhako: false });
+    if (btn.dataset.act === 'fav') openFavDialog({ videoId: item.videoId, title: item.title, artist: '', keyShift: 0, memo: '', isOhako: false, listId: state.targetList, songMode: state.songMode });
   });
 
   $('#chk-pick-all').addEventListener('change', e => {
@@ -1514,6 +1543,7 @@ async function registerSongs(list, btnSel, rerender) {
   btn.textContent = `${targets.length}曲を登録中…`;
   try {
     const r = await withTimeout(api('addSongsToMylist', {
+      listId: state.targetList,
       items: targets.map(s => ({ title: s.title, artist: s.artist, videoId: s.videoId })),
     }), 60000);
     const byKey = new Map(targets.map(s => [normKey(s.title, s.artist), s]));
@@ -1529,7 +1559,7 @@ async function registerSongs(list, btnSel, rerender) {
       if (sk.reason === '登録済み') { s.registered = true; s.checked = false; }
       else notFound.push(`${sk.title}（${sk.reason}）`);
     });
-    const msg = `${(r.added || []).length}曲をマイリストに登録しました`
+    const msg = `${(r.added || []).length}曲を「${listName(state.targetList)}」に登録しました`
       + (notFound.length ? `。登録できなかった曲：${notFound.join('、')}` : '');
     toast(msg, notFound.length ? 'error' : 'info');
   } catch (err) {
@@ -1691,21 +1721,93 @@ function renderDictateUI() {
 /* ---------------------------------------------------------
  * マイリスト
  * ------------------------------------------------------- */
+/* ----- マイリスト一覧（最大30個） ----- */
+const SONG_TYPE_CHIP = {
+  karaoke: { ico: '🎤', label: 'カラオケ音源' },
+  any: { ico: '🎵', label: '原曲・MVもOK' },
+  original: { ico: '🚫', label: 'カラオケ以外' },
+};
+const PLAY_MODES = {
+  pick: { label: '☑ 選曲', hint: '曲の左のチェックを入れた曲だけを、並び順どおりに流します。' },
+  order: { label: '⬇ 順番', hint: '表示中のリストの曲を、上から順番に流します。' },
+  shuffle: { label: '🔀 ランダム', hint: '表示中のリストの曲を、シャッフルして流します。' },
+};
+
+function listName(id) {
+  return state.lists.find(l => l.id === id)?.name || 'マイリスト';
+}
+function listExists(id) {
+  return state.lists.some(l => l.id === id);
+}
+/** リスト内の並び順（サーバーの sortOrder 順） */
+function sortFavorites() {
+  state.favorites.sort((a, b) => (a.sortOrder - b.sortOrder) || (a.updatedAt - b.updatedAt));
+}
+function favsInList(listId = state.curList) {
+  return state.favorites.filter(f => f.listId === listId);
+}
+/** 表示中（リスト・十八番・曲の種類で絞り込み後）の曲 */
+function visibleFavs() {
+  return favsInList().filter(f =>
+    (state.favFilter === 'all' || f.isOhako) && (state.favType === 'all' || f.songMode === state.favType));
+}
+
+/** リストのプルダウン（マイリスト画面・登録先・編集ダイアログ）を作り直す */
+function renderListSelects() {
+  const opts = state.lists.map(l => {
+    const n = favsInList(l.id).length;
+    return `<option value="${esc(l.id)}">${esc(l.name)}（${n}曲）</option>`;
+  }).join('');
+  const optsPlain = state.lists.map(l => `<option value="${esc(l.id)}">${esc(l.name)}</option>`).join('');
+  const sel = $('#sel-mylist');
+  sel.innerHTML = opts;
+  sel.value = state.curList;
+  $$('.sel-target-list').forEach(t => { t.innerHTML = optsPlain; t.value = state.targetList; });
+  const dlgSel = $('#form-fav').listId;
+  const keep = dlgSel.value;
+  dlgSel.innerHTML = optsPlain;
+  if (keep && listExists(keep)) dlgSel.value = keep;
+  const cur = state.lists.find(l => l.id === state.curList);
+  $('#btn-list-rename').disabled = !cur || cur.isDefault;
+  $('#btn-list-del').disabled = !cur || cur.isDefault;
+  $('#btn-list-new').disabled = state.lists.length >= state.maxLists;
+  $('#list-count').textContent = `リスト ${state.lists.length}／${state.maxLists}`;
+}
+
+/** 登録先を変えたら、候補の「登録済み」表示を付け直す */
+function refreshRegistered() {
+  state.aiResults.forEach(s => { s.registered = isInMylist(s); if (s.registered) s.checked = false; });
+  state.suggestions.forEach(s => { s.registered = isInMylist(s); if (s.registered) s.checked = false; });
+  if (state.resultMode === 'ai') renderSearch();
+  if (state.suggestions.length) renderSuggestions();
+}
+
+function setCurList(id) {
+  if (!listExists(id)) id = 'default';
+  state.curList = id;
+  state.targetList = id;      // 見ているリストを登録先にも
+  state.favChecked.clear();
+  renderListSelects();
+  renderFavorites();
+  refreshRegistered();
+  savePrefs();
+}
+
 async function loadFavorites() {
   $('#fav-list').innerHTML = '<li class="empty">読み込み中…</li>';
   try {
     const r = await api('listFavorites');
-    state.favorites = r.favorites;
+    state.favorites = r.favorites || [];
+    if (Array.isArray(r.lists) && r.lists.length) state.lists = r.lists;
+    if (r.maxLists) state.maxLists = r.maxLists;
+    if (r.maxPerList) state.maxPerList = r.maxPerList;
+    if (!listExists(state.curList)) state.curList = 'default';
+    if (!listExists(state.targetList)) state.targetList = state.curList;
+    sortFavorites();
+    renderListSelects();
     renderFavorites();
     renderPubList();
-    if (state.resultMode === 'ai') {
-      state.aiResults.forEach(s => { if (isInMylist(s)) { s.registered = true; s.checked = false; } });
-      renderSearch();
-    }
-    if (state.suggestions.length) {
-      state.suggestions.forEach(s => { if (isInMylist(s)) { s.registered = true; s.checked = false; } });
-      renderSuggestions();
-    }
+    refreshRegistered();
   } catch (err) {
     $('#fav-list').innerHTML = `<li class="empty">${esc(err.message)}</li>`;
   }
@@ -1713,43 +1815,239 @@ async function loadFavorites() {
 
 function upsertFav(fav) {
   const i = state.favorites.findIndex(f => f.id === fav.id);
-  if (i >= 0) state.favorites[i] = fav; else state.favorites.unshift(fav);
-  state.favorites.sort((a, b) => (a.isOhako !== b.isOhako ? (a.isOhako ? -1 : 1) : b.updatedAt - a.updatedAt));
-  if (state.song && state.song.videoId === fav.videoId) {
+  if (i >= 0) state.favorites[i] = fav; else state.favorites.push(fav);
+  sortFavorites();
+  if (state.song && state.song.videoId === fav.videoId && (!state.song.favId || state.song.favId === fav.id)) {
     Object.assign(state.song, { title: fav.title, artist: fav.artist, keyShift: fav.keyShift, memo: fav.memo, favId: fav.id });
     renderNow();
   }
+  renderListSelects();
   renderFavorites();
   renderPubList();
 }
 
+function renderPlayBox() {
+  $$('[data-playmode]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.playmode === state.playMode)));
+  const n = visibleFavs().length;
+  const picked = visibleFavs().filter(f => state.favChecked.has(f.id)).length;
+  let hint = PLAY_MODES[state.playMode].hint;
+  if (state.playMode === 'pick') hint += picked ? `（いま ${picked}曲 チェック中）` : '（まだチェックがありません）';
+  else hint += `（${n}曲）`;
+  $('#play-hint').textContent = hint;
+  $('#chk-play-talk').checked = state.playTalk;
+  $('#chk-play-loop').checked = state.playLoop;
+  const btn = $('#btn-queue-start');
+  btn.disabled = state.playMode === 'pick' ? picked === 0 : n === 0;
+  btn.textContent = state.playMode === 'pick' ? `▶ チェックした${picked}曲を流す`
+    : state.playMode === 'shuffle' ? `▶ ${n}曲をランダムで流す` : `▶ ${n}曲を順番に流す`;
+  // チェックバー
+  $('#fav-check-bar').hidden = state.playMode !== 'pick' || n === 0;
+  $('#fav-checked-count').textContent = picked ? `${picked}曲を選択中` : '';
+  const all = $('#chk-fav-all');
+  all.checked = n > 0 && picked === n;
+  all.indeterminate = picked > 0 && picked < n;
+}
+
 function renderFavorites() {
   const list = $('#fav-list');
-  const items = state.favorites.filter(f => state.favFilter === 'all' || f.isOhako);
-  $('#fav-count').textContent = `${state.favorites.length}曲`;
+  const inList = favsInList();
+  const items = visibleFavs();
+  const canReorder = state.favFilter === 'all' && state.favType === 'all' && inList.length > 1;
+  const showPick = state.playMode === 'pick';
+  const playingId = state.queue ? state.queue.items[state.queue.idx]?.id : null;
+  $('#fav-count').textContent = `${inList.length}曲／${state.maxPerList}`;
+  $$('[data-favtype]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.favtype === state.favType)));
+  renderPlayBox();
   if (!items.length) {
-    list.innerHTML = state.favFilter === 'ohako'
-      ? '<li class="empty">十八番はまだありません。「編集」で「十八番にする」にチェックを入れましょう。</li>'
-      : '<li class="empty">まだ曲がありません。「曲さがし」で見つけた曲を「マイリストへ」で追加できます。</li>';
+    list.innerHTML = !inList.length
+      ? `<li class="empty">「${esc(listName(state.curList))}」にはまだ曲がありません。「曲さがし」で「登録先」をこのリストにして登録できます。</li>`
+      : state.favFilter === 'ohako'
+        ? '<li class="empty">十八番はまだありません。「編集」で「十八番にする」にチェックを入れましょう。</li>'
+        : '<li class="empty">この種類の曲はありません。「全種類」に戻すか、「編集」で曲の種類を変えられます。</li>';
     return;
   }
-  list.innerHTML = items.map(f => `
-    <li class="song-row" data-id="${esc(f.id)}">
+  list.innerHTML = items.map(f => {
+    const t = SONG_TYPE_CHIP[f.songMode] || SONG_TYPE_CHIP.karaoke;
+    const pos = inList.indexOf(f);
+    const checked = state.favChecked.has(f.id);
+    return `
+    <li class="song-row${checked && showPick ? ' is-checked' : ''}${f.id === playingId ? ' is-playing' : ''}" data-id="${esc(f.id)}">
+      ${showPick ? `<label class="fav-pick"><input type="checkbox" data-act="check" ${checked ? 'checked' : ''} aria-label="${esc(f.title)}を流す曲に選ぶ"></label>` : ''}
       <img src="https://i.ytimg.com/vi/${esc(f.videoId)}/mqdefault.jpg" alt="" loading="lazy">
       <div class="song-meta">
-        <p class="song-title">${f.isOhako ? '<span class="ohako">十八番</span>' : ''}${esc(f.title)}</p>
-        <p class="song-sub">${esc(f.artist)}<span class="key-chip">${fmtKey(f.keyShift)}</span></p>
+        <p class="song-title">${f.id === playingId ? '▶ ' : ''}${f.isOhako ? '<span class="ohako">十八番</span>' : ''}${esc(f.title)}</p>
+        <p class="song-sub">${esc(f.artist)}<span class="key-chip">${fmtKey(f.keyShift)}</span><span class="type-chip t-${esc(f.songMode)}" title="曲の種類">${t.ico} ${t.label}</span></p>
         ${f.memo ? `<p class="song-memo">${esc(f.memo)}</p>` : ''}
       </div>
       <div class="song-actions">
         <button class="btn btn-sm btn-primary" data-act="sing">曲紹介から歌う</button>
+        <button class="btn btn-sm" data-act="play">ここから流す</button>
         <button class="btn btn-sm" data-act="set">セットだけ</button>
         <button class="btn btn-sm pub-chip" data-act="pub" aria-pressed="${f.isPublic}" title="家族・友人（公開先）への公開を切り替え">${f.isPublic ? '公開中' : '非公開'}</button>
         <button class="btn btn-sm" data-act="send">送る</button>
         <button class="btn btn-sm" data-act="edit">編集</button>
         <button class="btn btn-sm btn-ghost" data-act="del">削除</button>
+        ${canReorder ? `<span class="order-btns">
+          <button class="btn btn-sm" data-act="up" ${pos <= 0 ? 'disabled' : ''} aria-label="上へ">▲</button>
+          <button class="btn btn-sm" data-act="down" ${pos >= inList.length - 1 ? 'disabled' : ''} aria-label="下へ">▼</button>
+        </span>` : ''}
       </div>
-    </li>`).join('');
+    </li>`;
+  }).join('');
+}
+
+/* ----- 並び順の変更（まとめて保存） ----- */
+let reorderTimer = null;
+function moveFav(fav, dir) {
+  const inList = favsInList(fav.listId);
+  const i = inList.indexOf(fav);
+  const j = i + dir;
+  if (i < 0 || j < 0 || j >= inList.length) return;
+  [inList[i], inList[j]] = [inList[j], inList[i]];
+  inList.forEach((f, k) => { f.sortOrder = k + 1; });
+  sortFavorites();
+  renderFavorites();
+  clearTimeout(reorderTimer);
+  const listId = fav.listId;
+  reorderTimer = setTimeout(() => {
+    api('reorderFavorites', { listId, ids: favsInList(listId).map(f => f.id) })
+      .catch(err => toast(`並び順を保存できませんでした：${err.message}`, 'error'));
+  }, 800);
+}
+
+/* ----- リストの作成・名前変更・削除 ----- */
+async function createList() {
+  if (state.lists.length >= state.maxLists) return toast(`マイリストは${state.maxLists}個までです`, 'error');
+  const name = (prompt('新しいリストの名前（30文字まで）', '') || '').trim();
+  if (!name) return;
+  try {
+    const r = await api('saveMylist', { list: { name } });
+    state.lists = r.lists;
+    setCurList(r.createdId || state.curList);
+    toast(`リスト「${name}」を作りました`);
+  } catch (err) { toast(err.message, 'error'); }
+}
+async function renameList() {
+  const cur = state.lists.find(l => l.id === state.curList);
+  if (!cur || cur.isDefault) return;
+  const name = (prompt('リストの新しい名前（30文字まで）', cur.name) || '').trim();
+  if (!name || name === cur.name) return;
+  try {
+    const r = await api('saveMylist', { list: { id: cur.id, name } });
+    state.lists = r.lists;
+    renderListSelects();
+    toast('名前を変えました');
+  } catch (err) { toast(err.message, 'error'); }
+}
+async function deleteList() {
+  const cur = state.lists.find(l => l.id === state.curList);
+  if (!cur || cur.isDefault) return;
+  const n = favsInList(cur.id).length;
+  if (!confirm(`リスト「${cur.name}」を削除しますか？${n ? `\n中の${n}曲も一緒に削除されます（元に戻せません）。` : ''}`)) return;
+  try {
+    const r = await api('deleteMylist', { id: cur.id });
+    state.lists = r.lists;
+    state.favorites = state.favorites.filter(f => f.listId !== cur.id);
+    if (state.queue && state.queue.listId === cur.id) stopQueue(true);
+    setCurList('default');
+    renderPubList();
+    toast(`リスト「${cur.name}」を削除しました`);
+  } catch (err) { toast(err.message, 'error'); }
+}
+
+/* ----- 連続再生（選曲・順番・ランダム） ----- */
+function shuffled(arr) {
+  const a = arr.slice();
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+}
+
+function buildQueueItems(startId) {
+  const base = visibleFavs();
+  let items;
+  if (state.playMode === 'pick') items = base.filter(f => state.favChecked.has(f.id));
+  else if (state.playMode === 'shuffle') items = shuffled(base);
+  else items = base;
+  // 「ここから流す」：その曲を先頭に
+  if (startId) {
+    if (state.playMode === 'shuffle') {
+      const hit = base.find(f => f.id === startId);
+      items = [hit, ...items.filter(f => f.id !== startId)].filter(Boolean);
+    } else {
+      const k = items.findIndex(f => f.id === startId);
+      if (k > 0) items = items.slice(k);
+      else if (k < 0) items = [base.find(f => f.id === startId), ...items].filter(Boolean);
+    }
+  }
+  return items;
+}
+
+async function startQueue(startId = null) {
+  const items = buildQueueItems(startId);
+  if (!items.length) {
+    toast(state.playMode === 'pick' ? '流す曲にチェックを入れてください' : 'このリストに流せる曲がありません', 'error');
+    return;
+  }
+  if (!state.playerReady) { toast('プレーヤーの準備中です。少し待ってからもう一度押してください', 'error'); return; }
+  await AC.resume().catch(() => {});
+  state.queue = {
+    items: items.map(f => ({ ...f })), idx: -1, mode: state.playMode,
+    talk: state.playTalk, loop: state.playLoop, listId: state.curList, listName: listName(state.curList),
+  };
+  if (window.matchMedia('(max-width: 900px)').matches) window.scrollTo({ top: 0, behavior: 'smooth' });
+  toast(`「${state.queue.listName}」を${PLAY_MODES[state.queue.mode].label.replace(/^\S+\s*/, '')}で流します（${items.length}曲）`);
+  queueAdvance();
+}
+
+function playQueueAt(i) {
+  const q = state.queue;
+  if (!q) return;
+  q.idx = i;
+  const f = q.items[i];
+  setSong({ ...f, favId: f.id }, { fromQueue: true });
+  renderQueue();
+  renderFavorites();
+  if (q.talk) startWithIntro();
+  else if (state.playerReady) state.player.playVideo();
+}
+
+/** 次の曲へ（最後まで行ったら、くり返し設定なら最初から） */
+function queueAdvance() {
+  const q = state.queue;
+  if (!q) return;
+  let next = q.idx + 1;
+  if (next >= q.items.length) {
+    if (!q.loop) {
+      stopQueue(true);
+      toast(`「${q.listName}」を最後まで流しました`);
+      return;
+    }
+    if (q.mode === 'shuffle') q.items = shuffled(q.items);
+    next = 0;
+  }
+  playQueueAt(next);
+}
+
+function stopQueue(silent = false) {
+  if (!state.queue) return;
+  state.queue = null;
+  renderQueue();
+  renderFavorites();
+  if (!silent) toast('連続再生をやめました');
+}
+
+function renderQueue() {
+  const q = state.queue;
+  const bar = $('#queue-bar');
+  bar.hidden = !q;
+  if (!q) return;
+  $('#queue-mode').textContent = `${PLAY_MODES[q.mode].label}「${q.listName}」`;
+  $('#queue-pos').textContent = `${q.idx + 1}／${q.items.length}曲目${q.loop ? '（くり返し）' : ''}`;
+  const nx = q.items[q.idx + 1] || (q.loop && q.mode !== 'shuffle' ? q.items[0] : null);
+  $('#queue-next').textContent = nx ? `次：${nx.title}` : (q.loop ? '次：シャッフルして最初から' : '次：おわり');
 }
 
 function bindMylist() {
@@ -1758,26 +2056,82 @@ function bindMylist() {
     $$('[data-filter]').forEach(x => x.setAttribute('aria-pressed', String(x === b)));
     renderFavorites();
   }));
+  $$('[data-favtype]').forEach(b => b.addEventListener('click', () => {
+    state.favType = b.dataset.favtype;
+    renderFavorites();
+  }));
+  $$('[data-playmode]').forEach(b => b.addEventListener('click', () => {
+    state.playMode = b.dataset.playmode;
+    savePrefs();
+    renderFavorites();
+  }));
+  $('#chk-play-talk').addEventListener('change', e => {
+    state.playTalk = e.target.checked;
+    if (state.queue) state.queue.talk = state.playTalk;
+    savePrefs();
+  });
+  $('#chk-play-loop').addEventListener('change', e => {
+    state.playLoop = e.target.checked;
+    if (state.queue) { state.queue.loop = state.playLoop; renderQueue(); }
+    savePrefs();
+  });
+  $('#chk-fav-all').addEventListener('change', e => {
+    visibleFavs().forEach(f => { if (e.target.checked) state.favChecked.add(f.id); else state.favChecked.delete(f.id); });
+    renderFavorites();
+  });
+  $('#btn-queue-start').addEventListener('click', () => startQueue());
+  $('#btn-queue-next').addEventListener('click', () => { if (state.queue) queueAdvance(); });
+  $('#btn-queue-stop').addEventListener('click', () => {
+    stopQueue();
+    if (state.playerReady && state.playerState === YT_STATE.PLAYING) state.player.pauseVideo();
+  });
+
+  $('#sel-mylist').addEventListener('change', e => setCurList(e.target.value));
+  $('#btn-list-new').addEventListener('click', createList);
+  $('#btn-list-rename').addEventListener('click', renameList);
+  $('#btn-list-del').addEventListener('click', deleteList);
+  // 曲さがし・お出かけの「登録先」
+  document.addEventListener('change', e => {
+    if (!e.target.classList?.contains('sel-target-list')) return;
+    state.targetList = e.target.value;
+    $$('.sel-target-list').forEach(t => { t.value = state.targetList; });
+    refreshRegistered();
+  });
 
   $('#fav-list').addEventListener('click', async e => {
+    const li = e.target.closest('li[data-id]');
+    if (!li) return;
+    const fav = state.favorites.find(f => f.id === li.dataset.id);
+    if (!fav) return;
+    const cb = e.target.closest('input[data-act="check"]');
+    if (cb) {
+      if (cb.checked) state.favChecked.add(fav.id); else state.favChecked.delete(fav.id);
+      li.classList.toggle('is-checked', cb.checked);
+      renderPlayBox();
+      return;
+    }
     const btn = e.target.closest('button[data-act]');
     if (!btn) return;
-    const fav = state.favorites.find(f => f.id === btn.closest('li').dataset.id);
-    if (!fav) return;
     const act = btn.dataset.act;
-    if (act === 'sing') { setSong(fav); startWithIntro(); }
-    if (act === 'set') { setSong(fav); toast('セットしました'); }
+    if (act === 'sing') { setSong({ ...fav, favId: fav.id }); startWithIntro(); }
+    if (act === 'play') startQueue(fav.id);
+    if (act === 'set') { setSong({ ...fav, favId: fav.id }); toast('セットしました'); }
+    if (act === 'up') moveFav(fav, -1);
+    if (act === 'down') moveFav(fav, 1);
     if (act === 'edit') openFavDialog(fav);
     if (act === 'pub') setPublic([fav.id], !fav.isPublic);
     if (act === 'send') openShareDialog({ kind: 'song', fav });
     if (act === 'del') {
-      if (!confirm(`「${fav.title}」をマイリストから削除しますか？`)) return;
+      if (!confirm(`「${fav.title}」を「${listName(fav.listId)}」から削除しますか？`)) return;
       try {
         await api('deleteFavorite', { id: fav.id });
         state.favorites = state.favorites.filter(f => f.id !== fav.id);
+        state.favChecked.delete(fav.id);
         if (state.song?.favId === fav.id) { state.song.favId = null; renderNow(); }
+        renderListSelects();
         renderFavorites();
         renderPubList();
+        refreshRegistered();
         toast('削除しました');
       } catch (err) { toast(err.message, 'error'); }
     }
@@ -1804,14 +2158,17 @@ function bindMylist() {
       memo: f.memo.value,
       isOhako: f.isOhako.checked,
       isPublic: f.isPublic.checked,
+      listId: f.listId.value || 'default',
+      songMode: f.songMode.value || 'karaoke',
     };
     if (!fav.title) return toast('曲名を入力してください', 'error');
     setBusy(f, true, '保存中…');
     try {
       const r = await api('saveFavorite', { fav });
       upsertFav(r.fav);
+      refreshRegistered();
       $('#dlg-fav').close();
-      toast('マイリストに保存しました');
+      toast(`「${listName(r.fav.listId)}」に保存しました`);
     } catch (err) {
       toast(err.message, 'error');
     } finally {
@@ -1830,6 +2187,11 @@ function openFavDialog(src) {
   f.memo.value = src.memo || '';
   f.isOhako.checked = !!src.isOhako;
   f.isPublic.checked = !!src.isPublic;
+  renderListSelects();
+  const lid = src.listId || state.favorites.find(x => x.id === f.favId.value)?.listId || state.targetList;
+  f.listId.value = listExists(lid) ? lid : 'default';
+  const mode = src.songMode || state.favorites.find(x => x.id === f.favId.value)?.songMode || state.songMode;
+  f.songMode.value = SONG_TYPE_CHIP[mode] ? mode : 'karaoke';
   $('#dlg-fav .dlg-title').textContent = f.favId.value ? 'マイリストを編集' : 'マイリストに保存';
   $('#dlg-fav').showModal();
 }
@@ -2512,9 +2874,9 @@ function bindShare() {
     if (act === 'add') {
       btn.disabled = true;
       try {
-        const r = await api('addSongsToMylist', { items: [{ title: s.title, artist: s.artist, videoId: s.videoId }] });
+        const r = await api('addSongsToMylist', { listId: state.targetList, items: [{ title: s.title, artist: s.artist, videoId: s.videoId }] });
         (r.added || []).forEach(upsertFav);
-        toast((r.added || []).length ? `「${s.title}」をマイリストに登録しました` : '登録済みです');
+        toast((r.added || []).length ? `「${s.title}」を「${listName(state.targetList)}」に登録しました` : '登録済みです');
         renderShared();
       } catch (err) { toast(err.message, 'error'); btn.disabled = false; }
     }
@@ -2633,6 +2995,10 @@ async function init() {
   if (prefs.fx) Object.assign(MicFx.p, prefs.fx);
   state.naviHidden = !!prefs.naviHidden;
   if (SONG_MODES[prefs.songMode]) state.songMode = prefs.songMode;
+  if (typeof prefs.curList === 'string' && prefs.curList) state.curList = state.targetList = prefs.curList;
+  if (PLAY_MODES[prefs.playMode]) state.playMode = prefs.playMode;
+  state.playTalk = !!prefs.playTalk;
+  state.playLoop = !!prefs.playLoop;
   if (prefs.goEra) $('#sel-go-era').value = prefs.goEra;
   if (prefs.goVocal) $('#sel-go-vocal').value = prefs.goVocal;
 

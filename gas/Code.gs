@@ -29,7 +29,7 @@
 
 const APP_NAME = 'UTAGE';
 // サーバー側のバージョン：Code.gs を直したら上げて「新バージョン」で再デプロイ
-const APP_VERSION = '1.8.0';
+const APP_VERSION = '1.9.0';
 const APP_UPDATED = '2026-12-13';
 // 指定なし・該当なしの時に使う汎用の最新モデル（先頭から順に試す）
 //   gemini-flash-latest : Googleが常に最新の汎用モデルへ差し替えるエイリアス
@@ -44,17 +44,22 @@ let REQ_MODEL_ = '';
 let USED_MODEL_ = '';
 // 規約の版：文面を大きく変えたら日付を上げる（既存会員にも再同意を求める）
 const TERMS_VERSION = '2026-11-05';
-const SHEETS = { USERS: 'users', FAVS: 'favorites', SHARES: 'shares' };
+const SHEETS = { USERS: 'users', FAVS: 'favorites', SHARES: 'shares', LISTS: 'mylists' };
 const USER_COLS = ['email', 'passwordHash', 'salt', 'status', 'mustReset', 'nickname', 'character',
   'failCount', 'lockedUntil', 'createdAt', 'updatedAt', 'lastLoginAt', 'shareKey', 'termsVersion', 'agreedAt'];
-const FAV_COLS = ['id', 'email', 'videoId', 'title', 'artist', 'keyShift', 'memo', 'isOhako', 'createdAt', 'updatedAt', 'isPublic'];
+// v1.9.0：listId（どのマイリストか・空=既定の「マイリスト」）、songMode（曲の種類）、sortOrder（リスト内の並び順）を追加
+const FAV_COLS = ['id', 'email', 'videoId', 'title', 'artist', 'keyShift', 'memo', 'isOhako', 'createdAt', 'updatedAt', 'isPublic',
+  'listId', 'songMode', 'sortOrder'];
+// マイリスト（最大30個。既定の「マイリスト」は行を持たない仮想リスト）
+const LIST_COLS = ['id', 'email', 'name', 'sortOrder', 'createdAt', 'updatedAt'];
 // 公開先（家族・友人）：ownerEmail が memberEmail に自分の公開曲を見せる
 const SHARE_COLS = ['id', 'ownerEmail', 'memberEmail', 'label', 'relation', 'enabled', 'createdAt', 'updatedAt'];
 // 文字列として保持したい列（数値・指数表記への自動変換を防ぐ）
 const TEXT_COLS = {
   users: ['email', 'passwordHash', 'salt', 'shareKey', 'termsVersion'],
-  favorites: ['id', 'email', 'videoId'],
-  shares: ['id', 'ownerEmail', 'memberEmail']
+  favorites: ['id', 'email', 'videoId', 'listId', 'songMode'],
+  shares: ['id', 'ownerEmail', 'memberEmail'],
+  mylists: ['id', 'email', 'name']
 };
 const MAX_MEMBERS = 30;
 const RELATIONS = { family: '家族', friend: '友人', other: 'その他' };
@@ -62,7 +67,12 @@ const RELATIONS = { family: '家族', friend: '友人', other: 'その他' };
 const SESSION_TTL = 21600;   // 6時間（アクセスごとに延長）
 const MAX_FAIL = 5;
 const LOCK_MINUTES = 15;
-const MAX_FAVS = 300;
+const MAX_FAVS = 1000;          // 1人あたりの曲数（全リスト合計）
+const MAX_PER_LIST = 200;       // 1リストあたりの曲数
+const MAX_LISTS = 30;           // マイリストの数（既定の「マイリスト」を含む）
+const DEFAULT_LIST_ID = 'default';
+const DEFAULT_LIST_NAME = 'マイリスト';
+const SONG_MODES = { karaoke: 'カラオケ音源', any: '原曲・MVもOK', original: 'カラオケ以外' };
 const STATUS = { TEMP: '仮登録', ACTIVE: '有効', STOP: '停止' };
 const ERAS = {
   '1960s': '1960年代', '1970s': '1970年代', '1980s': '1980年代', '1990s': '1990年代',
@@ -120,6 +130,9 @@ function doPost(e) {
     listFavorites: listFavorites_,
     saveFavorite: saveFavorite_,
     deleteFavorite: deleteFavorite_,
+    saveMylist: saveMylist_,
+    deleteMylist: deleteMylist_,
+    reorderFavorites: reorderFavorites_,
     aiSpeak: aiSpeak_,
     tts: tts_,
     suggestByLocation: suggestByLocation_,
@@ -386,16 +399,71 @@ function profile_(u) {
 /* ---------------------------------------------------------
  * お気に入り（マイリスト）
  * ------------------------------------------------------- */
+/** 曲がどのリストか（空・不明は既定の「マイリスト」） */
+function listIdOf_(o) {
+  const id = String((o && o.listId) || '');
+  return id || DEFAULT_LIST_ID;
+}
+/** 曲の種類（不明は「カラオケ音源」） */
+function normSongMode_(m) {
+  m = String(m || '');
+  return SONG_MODES[m] ? m : 'karaoke';
+}
+/** リスト内の並び順（未設定の古い曲は登録順で後ろへ） */
+function favOrderKey_(o) {
+  const n = Number(o.sortOrder);
+  if (o.sortOrder !== '' && o.sortOrder !== null && o.sortOrder !== undefined && isFinite(n)) return n;
+  return 1e9 + (o.createdAt ? new Date(o.createdAt).getTime() / 1000 : 0);
+}
+function sortFavs_(a, b) {
+  return favOrderKey_(a) - favOrderKey_(b);
+}
+
+/** 自分のマイリスト一覧（先頭は既定の「マイリスト」） */
+function myLists_(email) {
+  const rows = readAll_(SHEETS.LISTS, LIST_COLS).rows
+    .filter(function (r) { return normEmail_(r.obj.email) === email; })
+    .map(function (r) { return r.obj; })
+    .sort(function (a, b) {
+      return (Number(a.sortOrder) || 0) - (Number(b.sortOrder) || 0)
+        || new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
+    });
+  return [{ id: DEFAULT_LIST_ID, name: DEFAULT_LIST_NAME, isDefault: true }].concat(rows.map(function (o) {
+    return { id: String(o.id), name: String(o.name || '（名前なし）'), isDefault: false };
+  }));
+}
+/** 指定のリストIDが自分のものか確かめる（無効なら既定のリスト） */
+function validListId_(email, id) {
+  id = String(id || '');
+  if (!id || id === DEFAULT_LIST_ID) return DEFAULT_LIST_ID;
+  const ok = myLists_(email).some(function (l) { return l.id === id; });
+  if (!ok) throw appError_('登録先のリストが見つかりません。画面を読み込み直してください');
+  return id;
+}
+/** そのリストの次の並び順（いちばん後ろ） */
+function nextOrder_(mineRows, listId) {
+  let max = 0;
+  mineRows.forEach(function (r) {
+    if (listIdOf_(r.obj) !== listId) return;
+    const n = Number(r.obj.sortOrder);
+    if (r.obj.sortOrder !== '' && isFinite(n) && n > max) max = n;
+  });
+  return max + 1;
+}
+
 function listFavorites_(req, sess) {
   const all = readAll_(SHEETS.FAVS, FAV_COLS);
-  const favs = all.rows
-    .filter(function (r) { return normEmail_(r.obj.email) === sess.email; })
-    .map(function (r) { return favOut_(r.obj); })
-    .sort(function (a, b) {
-      if (a.isOhako !== b.isOhako) return a.isOhako ? -1 : 1;
-      return (b.updatedAt || 0) - (a.updatedAt || 0);
-    });
-  return { ok: true, favorites: favs };
+  const mine = all.rows.filter(function (r) { return normEmail_(r.obj.email) === sess.email; }).map(function (r) { return r.obj; });
+  mine.sort(sortFavs_);
+  const lists = myLists_(sess.email);
+  const known = {};
+  lists.forEach(function (l) { known[l.id] = true; });
+  const favs = mine.map(function (o) {
+    const f = favOut_(o);
+    if (!known[f.listId]) f.listId = DEFAULT_LIST_ID;   // 消えたリストの曲は既定へ
+    return f;
+  });
+  return { ok: true, favorites: favs, lists: lists, maxLists: MAX_LISTS, maxPerList: MAX_PER_LIST };
 }
 
 function saveFavorite_(req, sess) {
@@ -408,6 +476,8 @@ function saveFavorite_(req, sess) {
   const memo = String(f.memo || '').slice(0, 500);
   const isOhako = !!f.isOhako;
   const hasPublic = f.isPublic !== undefined && f.isPublic !== null;
+  const hasList = f.listId !== undefined && f.listId !== null && f.listId !== '';
+  const hasMode = !!SONG_MODES[String(f.songMode || '')];
 
   const lock = LockService.getScriptLock();
   lock.waitLock(10000);
@@ -416,22 +486,42 @@ function saveFavorite_(req, sess) {
     const mine = all.rows.filter(function (r) { return normEmail_(r.obj.email) === sess.email; });
     let hit = null;
     if (f.id) hit = mine.find(function (r) { return String(r.obj.id) === String(f.id); }) || null;
-    if (!hit) hit = mine.find(function (r) { return String(r.obj.videoId) === videoId; }) || null;
+    const listId = hasList ? validListId_(sess.email, f.listId) : (hit ? listIdOf_(hit.obj) : DEFAULT_LIST_ID);
+    if (!hit) {
+      hit = mine.find(function (r) { return String(r.obj.videoId) === videoId && listIdOf_(r.obj) === listId; }) || null;
+    }
 
     const now = new Date();
     let obj;
     if (hit) {
+      const moving = listIdOf_(hit.obj) !== listId;
+      if (moving) {
+        const dup = mine.some(function (r) {
+          return r !== hit && String(r.obj.videoId) === videoId && listIdOf_(r.obj) === listId;
+        });
+        if (dup) throw appError_('移動先のリストに同じ曲がすでにあります');
+        const inList = mine.filter(function (r) { return listIdOf_(r.obj) === listId; }).length;
+        if (inList >= MAX_PER_LIST) throw appError_('1つのリストに入れられるのは' + MAX_PER_LIST + '曲までです');
+      }
       obj = Object.assign(hit.obj, {
         videoId: videoId, title: title, artist: artist, keyShift: keyShift, memo: memo, isOhako: isOhako,
-        isPublic: hasPublic ? !!f.isPublic : isTrue_(hit.obj.isPublic), updatedAt: now
+        isPublic: hasPublic ? !!f.isPublic : isTrue_(hit.obj.isPublic), updatedAt: now,
+        listId: listId,
+        songMode: hasMode ? String(f.songMode) : normSongMode_(hit.obj.songMode),
+        sortOrder: moving ? nextOrder_(mine, listId) : hit.obj.sortOrder
       });
       all.sh.getRange(hit.rowNum, 1, 1, FAV_COLS.length).setValues([toRow_(FAV_COLS, obj)]);
     } else {
-      if (mine.length >= MAX_FAVS) throw appError_('マイリストは' + MAX_FAVS + '曲までです。不要な曲を削除してください');
+      if (mine.length >= MAX_FAVS) throw appError_('マイリストは全部で' + MAX_FAVS + '曲までです。不要な曲を削除してください');
+      const inList = mine.filter(function (r) { return listIdOf_(r.obj) === listId; }).length;
+      if (inList >= MAX_PER_LIST) throw appError_('1つのリストに入れられるのは' + MAX_PER_LIST + '曲までです');
       obj = {
         id: Utilities.getUuid(), email: sess.email, videoId: videoId, title: title, artist: artist,
         keyShift: keyShift, memo: memo, isOhako: isOhako, createdAt: now, updatedAt: now,
-        isPublic: hasPublic ? !!f.isPublic : false   // 公開はデフォルト非公開
+        isPublic: hasPublic ? !!f.isPublic : false,   // 公開はデフォルト非公開
+        listId: listId,
+        songMode: hasMode ? String(f.songMode) : songMode_(req),
+        sortOrder: nextOrder_(mine, listId)
       };
       all.sh.appendRow(toRow_(FAV_COLS, obj));
     }
@@ -458,11 +548,97 @@ function deleteFavorite_(req, sess) {
   return { ok: true };
 }
 
+/** マイリストの作成・名前変更 */
+function saveMylist_(req, sess) {
+  const l = req.list || {};
+  const name = String(l.name || '').replace(/[\r\n\t]/g, ' ').trim().slice(0, 30);
+  if (!name) throw appError_('リストの名前を入れてください');
+  const id = String(l.id || '');
+  if (id === DEFAULT_LIST_ID) throw appError_('「' + DEFAULT_LIST_NAME + '」は名前を変えられません');
+  const lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    const all = readAll_(SHEETS.LISTS, LIST_COLS);
+    const mine = all.rows.filter(function (r) { return normEmail_(r.obj.email) === sess.email; });
+    const now = new Date();
+    let created = null;
+    if (id) {
+      const hit = mine.find(function (r) { return String(r.obj.id) === id; });
+      if (!hit) throw appError_('リストが見つかりません');
+      hit.obj.name = name;
+      hit.obj.updatedAt = now;
+      all.sh.getRange(hit.rowNum, 1, 1, LIST_COLS.length).setValues([toRow_(LIST_COLS, hit.obj)]);
+    } else {
+      if (mine.length + 1 >= MAX_LISTS) throw appError_('マイリストは' + MAX_LISTS + '個までです。使わないリストを削除してください');
+      let max = 0;
+      mine.forEach(function (r) { max = Math.max(max, Number(r.obj.sortOrder) || 0); });
+      created = { id: Utilities.getUuid(), email: sess.email, name: name, sortOrder: max + 1, createdAt: now, updatedAt: now };
+      all.sh.appendRow(toRow_(LIST_COLS, created));
+    }
+    return { ok: true, lists: myLists_(sess.email), createdId: created ? created.id : '' };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/** マイリストの削除（中の曲も一緒に削除） */
+function deleteMylist_(req, sess) {
+  const id = String(req.id || '');
+  if (!id || id === DEFAULT_LIST_ID) throw appError_('「' + DEFAULT_LIST_NAME + '」は削除できません');
+  const lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  let removed = 0;
+  try {
+    const lists = readAll_(SHEETS.LISTS, LIST_COLS);
+    const hit = lists.rows.find(function (r) { return String(r.obj.id) === id && normEmail_(r.obj.email) === sess.email; });
+    if (!hit) throw appError_('リストが見つかりません');
+    const favs = readAll_(SHEETS.FAVS, FAV_COLS);
+    favs.rows
+      .filter(function (r) { return normEmail_(r.obj.email) === sess.email && String(r.obj.listId) === id; })
+      .map(function (r) { return r.rowNum; })
+      .sort(function (a, b) { return b - a; })
+      .forEach(function (n) { favs.sh.deleteRow(n); removed++; });
+    lists.sh.deleteRow(hit.rowNum);
+  } finally {
+    lock.releaseLock();
+  }
+  return { ok: true, removed: removed, lists: myLists_(sess.email) };
+}
+
+/** リスト内の曲の並び順を保存（ids の順番どおり） */
+function reorderFavorites_(req, sess) {
+  const ids = (Array.isArray(req.ids) ? req.ids : []).slice(0, MAX_PER_LIST).map(String);
+  if (!ids.length) return { ok: true };
+  const order = {};
+  ids.forEach(function (id, i) { order[id] = i + 1; });
+  const lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    const all = readAll_(SHEETS.FAVS, FAV_COLS);
+    if (!all.rows.length) return { ok: true };
+    const col = FAV_COLS.indexOf('sortOrder') + 1;
+    const range = all.sh.getRange(2, col, all.rows.length, 1);
+    const vals = range.getValues();
+    let changed = 0;
+    all.rows.forEach(function (r, i) {
+      if (normEmail_(r.obj.email) !== sess.email) return;
+      const o = order[String(r.obj.id)];
+      if (o && vals[i][0] !== o) { vals[i][0] = o; changed++; }
+    });
+    if (changed) range.setValues(vals);
+  } finally {
+    lock.releaseLock();
+  }
+  return { ok: true };
+}
+
 function favOut_(o) {
   return {
     id: String(o.id), videoId: String(o.videoId), title: String(o.title || ''), artist: String(o.artist || ''),
     keyShift: Number(o.keyShift) || 0, memo: String(o.memo || ''), isOhako: isTrue_(o.isOhako),
     isPublic: isTrue_(o.isPublic),
+    listId: listIdOf_(o), songMode: normSongMode_(o.songMode),
+    sortOrder: favOrderKey_(o),
     updatedAt: o.updatedAt ? new Date(o.updatedAt).getTime() : 0
   };
 }
@@ -588,6 +764,7 @@ function listSharedWithMe_(req, sess) {
     const songs = favs
       .filter(function (r) { return normEmail_(r.obj.email) === owner && isTrue_(r.obj.isPublic); })
       .map(function (r) { return sharedSongOut_(r.obj); })
+      .filter(uniqVideo_())
       .sort(function (a, b) { return a.isOhako !== b.isOhako ? (a.isOhako ? -1 : 1) : b.updatedAt - a.updatedAt; });
     return { ownerKey: String(u.shareKey || ''), nickname: String(u.nickname || '会員'), songs: songs };
   }).filter(Boolean).sort(function (a, b) { return b.songs.length - a.songs.length; });
@@ -619,8 +796,19 @@ function getSharedList_(req, sess) {
   if (!isMine && !canView_(owner, sess.email)) throw appError_(NG);
   const songs = readAll_(SHEETS.FAVS, FAV_COLS).rows
     .filter(function (r) { return normEmail_(r.obj.email) === owner && isTrue_(r.obj.isPublic); })
-    .map(function (r) { return sharedSongOut_(r.obj); });
+    .map(function (r) { return sharedSongOut_(r.obj); })
+    .filter(uniqVideo_());
   return { ok: true, ownerKey: key, nickname: String(users[owner].nickname || '会員'), songs: songs, isMine: isMine };
+}
+
+/** 複数のマイリストに入っている同じ曲は、共有では1曲にまとめる */
+function uniqVideo_() {
+  const seen = {};
+  return function (s) {
+    if (seen[s.videoId]) return false;
+    seen[s.videoId] = true;
+    return true;
+  };
 }
 
 function canView_(ownerEmail, viewerEmail) {
@@ -1096,8 +1284,10 @@ function addSongsToMylist_(req, sess) {
     };
   }).filter(function (s) { return s.title; });
   if (!items.length) throw appError_('登録する曲を選んでください');
+  const listId = validListId_(sess.email, req.listId);
+  const mode = songMode_(req);
 
-  ytResolve_(items, songMode_(req));
+  ytResolve_(items, mode);
 
   const lock = LockService.getScriptLock();
   lock.waitLock(15000);
@@ -1105,23 +1295,31 @@ function addSongsToMylist_(req, sess) {
     const all = readAll_(SHEETS.FAVS, FAV_COLS);
     const mine = all.rows.filter(function (r) { return normEmail_(r.obj.email) === sess.email; });
     const have = {};
-    mine.forEach(function (r) { have[String(r.obj.videoId)] = true; });
+    let inList = 0;
+    mine.forEach(function (r) {
+      if (listIdOf_(r.obj) !== listId) return;
+      have[String(r.obj.videoId)] = true;
+      inList++;
+    });
     let count = mine.length;
+    let order = nextOrder_(mine, listId);
     const now = new Date();
     const rows = [], added = [], skipped = [];
 
     items.forEach(function (s) {
       if (!s.videoId) { skipped.push({ title: s.title, artist: s.artist, reason: '動画が見つかりません' }); return; }
       if (have[s.videoId]) { skipped.push({ title: s.title, artist: s.artist, reason: '登録済み' }); return; }
-      if (count >= MAX_FAVS) { skipped.push({ title: s.title, artist: s.artist, reason: '登録上限' }); return; }
+      if (count >= MAX_FAVS || inList >= MAX_PER_LIST) { skipped.push({ title: s.title, artist: s.artist, reason: '登録上限' }); return; }
       const obj = {
         id: Utilities.getUuid(), email: sess.email, videoId: s.videoId, title: s.title, artist: s.artist,
-        keyShift: 0, memo: '', isOhako: false, createdAt: now, updatedAt: now, isPublic: false
+        keyShift: 0, memo: '', isOhako: false, createdAt: now, updatedAt: now, isPublic: false,
+        listId: listId, songMode: mode, sortOrder: order++
       };
       rows.push(toRow_(FAV_COLS, obj));
       added.push(favOut_(obj));
       have[s.videoId] = true;
       count++;
+      inList++;
     });
 
     if (rows.length) {
@@ -1535,6 +1733,7 @@ function setup() {
   sheet_(SHEETS.USERS, USER_COLS);
   sheet_(SHEETS.FAVS, FAV_COLS);
   sheet_(SHEETS.SHARES, SHARE_COLS);
+  sheet_(SHEETS.LISTS, LIST_COLS);
   console.log('シート作成完了（' + APP_NAME + ' v' + APP_VERSION + '）');
   checkConfig();
 }

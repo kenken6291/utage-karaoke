@@ -5,13 +5,13 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#2A0E22">
   <!-- 画面のバージョン：更新したら content と下の ?v= をそろえて上げる -->
-  <meta name="app-version" content="1.8.0" data-updated="2026-12-13">
+  <meta name="app-version" content="1.9.0" data-updated="2026-12-13">
   <title>UTAGE — YouTubeカラオケ</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Mochiy+Pop+One&family=Zen+Kaku+Gothic+New:wght@400;500;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css?v=1.8.0">
+  <link rel="stylesheet" href="style.css?v=1.9.0">
 </head>
 <body>
 
@@ -213,6 +213,15 @@
         <button id="btn-fav-now" class="btn btn-sm" disabled>マイリストに保存</button>
       </div>
 
+      <!-- マイリストの連続再生 -->
+      <div id="queue-bar" class="queue-bar" hidden>
+        <p class="queue-info"><span id="queue-mode" class="queue-mode"></span><span id="queue-pos"></span><span id="queue-next" class="queue-next"></span></p>
+        <div class="queue-actions">
+          <button id="btn-queue-next" class="btn btn-sm">⏭ 次の曲</button>
+          <button id="btn-queue-stop" class="btn btn-sm btn-ghost">■ 連続再生をやめる</button>
+        </div>
+      </div>
+
       <div class="transport">
         <div class="transport-buttons">
           <button id="btn-restart" class="btn btn-icon" aria-label="頭から" title="頭から" disabled>
@@ -337,18 +346,58 @@
 
         <div id="pick-bar" class="pick-bar" hidden>
           <label class="check"><input id="chk-pick-all" type="checkbox"> すべて選ぶ</label>
+          <label class="mini-field target-field">登録先
+            <select class="sel-target-list" aria-label="登録先のマイリスト"></select>
+          </label>
           <button id="btn-pick-add" class="btn btn-primary" disabled>チェックした曲をマイリストに登録</button>
         </div>
       </section>
 
       <!-- マイリスト -->
       <section id="panel-mylist" class="panel" role="tabpanel" hidden>
+        <!-- リストの切り替え（最大30個） -->
+        <div class="mylist-bar">
+          <label class="mini-field mylist-select">リスト
+            <select id="sel-mylist" aria-label="表示するマイリスト"></select>
+          </label>
+          <div class="mylist-ops">
+            <button id="btn-list-new" class="btn btn-sm">＋ 新しいリスト</button>
+            <button id="btn-list-rename" class="btn btn-sm">名前を変える</button>
+            <button id="btn-list-del" class="btn btn-sm btn-ghost">リストを削除</button>
+          </div>
+          <span id="list-count" class="count"></span>
+        </div>
+
+        <!-- このリストを流す -->
+        <div class="play-box">
+          <p class="play-title">▶ このリストを流す</p>
+          <div class="seg seg-wrap" role="group" aria-label="流し方">
+            <button type="button" class="seg-btn" data-playmode="pick" aria-pressed="false">☑ 選曲</button>
+            <button type="button" class="seg-btn" data-playmode="order" aria-pressed="true">⬇ 順番</button>
+            <button type="button" class="seg-btn" data-playmode="shuffle" aria-pressed="false">🔀 ランダム</button>
+          </div>
+          <p id="play-hint" class="play-hint"></p>
+          <label class="check"><input id="chk-play-talk" type="checkbox"> 曲の前後にナビ（曲紹介・講評）を入れる</label>
+          <label class="check"><input id="chk-play-loop" type="checkbox"> 最後まで流したら最初からくり返す</label>
+          <button id="btn-queue-start" class="btn btn-primary w-full">▶ 流す</button>
+        </div>
+
         <div class="list-head">
           <div class="seg" role="group" aria-label="絞り込み">
             <button class="seg-btn" data-filter="all" aria-pressed="true">すべて</button>
             <button class="seg-btn" data-filter="ohako" aria-pressed="false">十八番</button>
           </div>
           <span id="fav-count" class="count"></span>
+        </div>
+        <div class="seg seg-wrap fav-type-seg" role="group" aria-label="曲の種類で絞り込み">
+          <button type="button" class="seg-btn" data-favtype="all" aria-pressed="true">全種類</button>
+          <button type="button" class="seg-btn" data-favtype="karaoke" aria-pressed="false">🎤 カラオケ音源</button>
+          <button type="button" class="seg-btn" data-favtype="any" aria-pressed="false">🎵 原曲・MVもOK</button>
+          <button type="button" class="seg-btn" data-favtype="original" aria-pressed="false">🚫 カラオケ以外</button>
+        </div>
+        <div id="fav-check-bar" class="fav-check-bar" hidden>
+          <label class="check"><input id="chk-fav-all" type="checkbox"> 表示中の曲をすべてチェック</label>
+          <span id="fav-checked-count" class="count"></span>
         </div>
         <ul id="fav-list" class="song-list"></ul>
       </section>
@@ -575,6 +624,9 @@
 
         <div id="go-pick-bar" class="pick-bar" hidden>
           <label class="check"><input id="chk-go-pick-all" type="checkbox"> すべて選ぶ</label>
+          <label class="mini-field target-field">登録先
+            <select class="sel-target-list" aria-label="登録先のマイリスト"></select>
+          </label>
           <button id="btn-go-pick-add" class="btn btn-primary" disabled>チェックした曲をマイリストに登録</button>
         </div>
       </section>
@@ -604,6 +656,18 @@
     <label class="field">歌手名
       <input name="artist" type="text" maxlength="80">
     </label>
+    <div class="fav-dlg-row">
+      <label class="field">登録先のリスト
+        <select name="listId"></select>
+      </label>
+      <label class="field">曲の種類
+        <select name="songMode">
+          <option value="karaoke">🎤 カラオケ音源</option>
+          <option value="any">🎵 原曲・MVもOK</option>
+          <option value="original">🚫 カラオケ以外</option>
+        </select>
+      </label>
+    </div>
     <label class="field">キー（原曲から ±）
       <select name="keyShift"></select>
     </label>
@@ -724,7 +788,18 @@
         <li>「曲の種類」：「🎤 カラオケ音源」はカラオケ用の動画だけ、「🎵 原曲・MVもOK」は歌手の公式MV・ライブ映像・洋楽・アニメ・ゲーム・クラシック・インストなど、カラオケ用でない曲も選べます。「🚫 カラオケ以外」はカラオケ動画（歌詞テロップ・オフボーカル）を除いて、原曲・MV・ライブ映像だけを選びます（お出かけの選曲にも反映、端末に記憶）。</li>
         <li>「YouTubeで検索」：動画を直接さがします。YouTubeのURLを貼ってもセットできます。</li>
         <li>マイクボタン：話した言葉で選曲します。言葉の間があいても聞き続け、話し終わって3秒ほどで選曲します。すぐ選曲したいときは、マイクボタンをもう一度押します。</li>
-        <li>候補にチェックを入れて、まとめてマイリストに登録できます。</li>
+        <li>候補にチェックを入れて、まとめてマイリストに登録できます。「登録先」で入れるリストを選べます。登録した曲には、そのときの「曲の種類」が記録されます。</li>
+      </ul>
+    </details>
+
+    <details>
+      <summary>マイリスト（30個まで・連続再生）</summary>
+      <ul>
+        <li>マイリストは「マイリスト」を含めて30個まで作れます（1リスト200曲まで）。「＋ 新しいリスト」で作り、「名前を変える」「リストを削除」もできます。リストを削除すると中の曲も消えます。</li>
+        <li>曲は「🎤 カラオケ音源」「🎵 原曲・MVもOK」「🚫 カラオケ以外」の3種類から登録できます。曲さがしの「曲の種類」で探して登録するか、「編集」で種類やリストを変えられます。同じ曲を別のリストに入れることもできます。</li>
+        <li>「▶ 流す」で、リストの曲を続けて流します。「☑ 選曲」はチェックを入れた曲だけ、「⬇ 順番」は並び順どおり、「🔀 ランダム」はシャッフルして流します。表示中の絞り込み（十八番・曲の種類）も反映されます。</li>
+        <li>並び順は各曲の「▲」「▼」で変えられます（すべて・全種類を表示しているとき）。</li>
+        <li>流している間は、画面上の「⏭ 次の曲」で飛ばし、「■ 連続再生をやめる」で止められます。「曲の前後にナビを入れる」をONにすると、曲紹介・講評をはさみながら流します。</li>
       </ul>
     </details>
 
@@ -793,9 +868,9 @@
 
 <div id="toast" class="toast" role="status" hidden></div>
 
-<script src="config.js?v=1.8.0"></script>
-<script src="app.js?v=1.8.0"></script>
-<script src="tabi.js?v=1.8.0"></script>
+<script src="config.js?v=1.9.0"></script>
+<script src="app.js?v=1.9.0"></script>
+<script src="tabi.js?v=1.9.0"></script>
 <script src="https://www.youtube.com/iframe_api"></script>
 </body>
 </html>
