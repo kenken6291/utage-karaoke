@@ -1308,3 +1308,8 @@ body.is-unko .telop { left: 140px; right: 2%; }
 .song-mode .seg-btn { padding: 7px 12px; font-size: 0.9rem; min-height: 36px; }
 .song-mode-hint { flex-basis: 100%; margin: 0; font-size: 0.82rem; color: var(--mute); line-height: 1.5; }
 .mode-chip { display: inline-block; margin-left: 6px; padding: 1px 8px; border-radius: 99px; font-size: 0.78rem; font-weight: 700; background: var(--velvet-3); color: var(--cream); vertical-align: middle; }
+
+/* 曲の種類：3択（v1.8.0）スマホでは折り返す */
+.seg-songmode { flex-wrap: wrap; border-radius: 18px; }
+.seg-songmode .seg-btn { border-radius: 14px; }
+.mode-chip.is-original { background: #6b2a2a; }

@@ -90,7 +90,7 @@ const state = {
   searchResults: [],
   aiResults: [],
   resultMode: 'none',  // 'youtube' | 'ai'
-  songMode: 'karaoke', // 'karaoke'=カラオケ音源だけ | 'any'=原曲・MVなどカラオケ用でない曲もOK
+  songMode: 'karaoke', // 'karaoke'=カラオケ音源だけ | 'any'=原曲・MVなどカラオケ用でない曲もOK | 'original'=カラオケ曲を除く
   aiCondition: '',
   dictating: false,
   naviHidden: false,
@@ -1255,23 +1255,36 @@ function isInMylist(song) {
 /* 曲の種類：カラオケ音源だけ／原曲・MVなどカラオケ用でない曲もOK
  *  曲さがし・お出かけの両方に同じ切り替えがあり、どちらで変えても連動する。
  *  サーバーには api() が毎回 songMode を送る（AI選曲・動画さがし・お出かけ選曲に反映） */
-const SONG_MODE_HINT = {
-  karaoke: 'カラオケ用の動画（歌詞テロップ付き・ボーカルなし）を優先して探します。',
-  any: '歌手の公式MV・ライブ映像・洋楽・アニメ/ゲーム曲・クラシック・インストなど、カラオケ用でない曲も選べます。原曲は歌声入りなので、一緒に歌ったり聴いて楽しむ時に。',
+const SONG_MODES = {
+  karaoke: {
+    label: 'カラオケ音源',
+    hint: 'カラオケ用の動画（歌詞テロップ付き・ボーカルなし）を優先して探します。',
+    toast: 'カラオケ音源モードにしました',
+  },
+  any: {
+    label: '原曲・MVもOK',
+    hint: '歌手の公式MV・ライブ映像・洋楽・アニメ/ゲーム曲・クラシック・インストなど、カラオケ用でない曲も選べます。原曲は歌声入りなので、一緒に歌ったり聴いて楽しむ時に。',
+    toast: '原曲・MVもOKモードにしました（カラオケ用でない曲も選べます）',
+  },
+  original: {
+    label: 'カラオケ以外',
+    hint: 'カラオケ動画（歌詞テロップ・オフボーカル・カラオケ配信）を除いて、原曲・公式MV・ライブ映像だけを探します。じっくり聴きたい時に。',
+    toast: 'カラオケ以外モードにしました（カラオケ動画は出しません）',
+  },
 };
+/** カラオケ動画らしいタイトル・チャンネル名（画面側の念のための除外に使う） */
+const KARAOKE_RE = /カラオケ|からおけ|karaoke|off\s*vocal|オフボーカル|instrumental|インスト|歌詞付き|ガイドメロディ|joysound|dam\s*channel|pianoforte|カバー\s*カラオケ/i;
 function renderSongMode() {
   $$('[data-songmode]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.songmode === state.songMode)));
-  $$('[data-songmode-hint]').forEach(p => { p.textContent = SONG_MODE_HINT[state.songMode] || ''; });
+  $$('[data-songmode-hint]').forEach(p => { p.textContent = SONG_MODES[state.songMode]?.hint || ''; });
 }
 function setSongMode(mode) {
-  if (mode !== 'karaoke' && mode !== 'any') return;
+  if (!SONG_MODES[mode]) return;
   if (state.songMode === mode) return;
   state.songMode = mode;
   renderSongMode();
   savePrefs();
-  toast(mode === 'any'
-    ? '原曲・MVもOKモードにしました（カラオケ用でない曲も選べます）'
-    : 'カラオケ音源モードにしました');
+  toast(SONG_MODES[mode].toast);
 }
 function bindSongMode() {
   document.addEventListener('click', e => {
@@ -1382,7 +1395,10 @@ async function runYouTubeSearch(q) {
   btn.disabled = true;
   try {
     const r = await api('searchVideos', { q, karaoke: state.songMode === 'karaoke' });
-    state.searchResults = r.items;
+    // カラオケ以外モード：サーバーでも除外しているが、念のため画面側でも外す
+    state.searchResults = state.songMode === 'original'
+      ? (r.items || []).filter(it => !KARAOKE_RE.test(`${it.title} ${it.channel}`))
+      : r.items;
     state.resultMode = 'youtube';
     renderSearch();
   } catch (err) {
@@ -1400,7 +1416,11 @@ async function ensureVideo(song, btn) {
   try {
     const r = await api('resolveVideos', { songs: [{ title: song.title, artist: song.artist }] });
     const v = r.songs?.[0]?.videoId;
-    if (!v) { toast(`${state.songMode === 'any' ? '動画' : 'カラオケ動画'}が見つかりませんでした。「YouTubeで検索」も試してください`, 'error'); return false; }
+    if (!v) {
+      const what = state.songMode === 'karaoke' ? 'カラオケ動画' : state.songMode === 'original' ? 'カラオケ以外の動画（原曲・MV）' : '動画';
+      toast(`${what}が見つかりませんでした。「YouTubeで検索」も試してください`, 'error');
+      return false;
+    }
     song.videoId = v;
     return true;
   } catch (err) {
@@ -1417,7 +1437,7 @@ function renderSearch() {
 
   if (state.resultMode === 'ai') {
     head.hidden = false;
-    head.innerHTML = `AI選曲 <strong>${state.aiResults.length}曲</strong>${state.aiMode === 'any' ? '<span class="mode-chip">原曲・MVもOK</span>' : ''}${state.aiCondition ? `　条件：${esc(state.aiCondition)}` : ''}`;
+    head.innerHTML = `AI選曲 <strong>${state.aiResults.length}曲</strong>${state.aiMode && state.aiMode !== 'karaoke' ? `<span class="mode-chip${state.aiMode === 'original' ? ' is-original' : ''}">${esc(SONG_MODES[state.aiMode].label)}</span>` : ''}${state.aiCondition ? `　条件：${esc(state.aiCondition)}` : ''}`;
     if (!state.aiResults.length) {
       list.innerHTML = '<li class="empty">条件に合う曲が見つかりませんでした。キーワードや条件を変えてみてください。</li>';
       $('#pick-bar').hidden = true;
@@ -2612,7 +2632,7 @@ async function init() {
   if (prefs.preset) state.preset = prefs.preset;
   if (prefs.fx) Object.assign(MicFx.p, prefs.fx);
   state.naviHidden = !!prefs.naviHidden;
-  if (prefs.songMode === 'any' || prefs.songMode === 'karaoke') state.songMode = prefs.songMode;
+  if (SONG_MODES[prefs.songMode]) state.songMode = prefs.songMode;
   if (prefs.goEra) $('#sel-go-era').value = prefs.goEra;
   if (prefs.goVocal) $('#sel-go-vocal').value = prefs.goVocal;
 

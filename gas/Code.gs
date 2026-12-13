@@ -29,7 +29,7 @@
 
 const APP_NAME = 'UTAGE';
 // サーバー側のバージョン：Code.gs を直したら上げて「新バージョン」で再デプロイ
-const APP_VERSION = '1.7.0';
+const APP_VERSION = '1.8.0';
 const APP_UPDATED = '2026-12-13';
 // 指定なし・該当なしの時に使う汎用の最新モデル（先頭から順に試す）
 //   gemini-flash-latest : Googleが常に最新の汎用モデルへ差し替えるエイリアス
@@ -787,7 +787,7 @@ function suggestByLocation_(req, sess) {
     + '\n'
     + 'この場所が「海沿い・山道・街中・田園・観光地や旅先・自宅周辺・移動中の車内」などのどれに近いかを推定し、'
     + (isAnyMode_(req)
-      ? 'その場のムードにぴったりの曲を' + count + '曲選んでください。カラオケ用でなくてよく、邦楽・洋楽・アニメ/ゲーム曲・映画音楽・インストも可（YouTubeで公式MVや原曲が見つかりやすい曲を優先）。実在する曲名とアーティスト名を正確に書くこと。\n'
+      ? 'その場のムードにぴったりの曲を' + count + '曲選んでください。' + (isOriginalMode_(req) ? '原曲・公式MV・ライブ映像で聴いて楽しむ曲として選び、' : '') + 'カラオケ用でなくてよく、邦楽・洋楽・アニメ/ゲーム曲・映画音楽・インストも可（YouTubeで公式MVや原曲が見つかりやすい曲を優先）。実在する曲名とアーティスト名を正確に書くこと。\n'
       : 'その場のムードにぴったりの、日本で有名なカラオケ定番曲を' + count + '曲選んでください。実在する曲名と歌手名を正確に書くこと。\n')
     + (era ? '年代の指定は必ず守ること（発売年がその年代の曲だけ）。\n' : '年代はばらけさせること。\n')
     + (vocal ? 'ボーカルの指定は必ず守ること。\n' : '')
@@ -838,7 +838,7 @@ function suggestByLocation_(req, sess) {
   });
 
   // YouTube APIの節約：自動再生用に先頭2曲だけ動画を探す（残りは歌う・登録の時に探す）
-  try { ytResolve_(songs.slice(0, 2), isAnyMode_(req)); } catch (e) { console.warn('ytResolve', e); }
+  try { ytResolve_(songs.slice(0, 2), songMode_(req)); } catch (e) { console.warn('ytResolve', e); }
 
   const comment = cleanLine_(out.comment || '');
   let audio = null;
@@ -849,7 +849,7 @@ function suggestByLocation_(req, sess) {
   return {
     ok: true, area: clip_(out.area, 40), scene: clip_(out.scene, 20), mood: clip_(out.mood, 30),
     comment: comment, songs: songs, audio: audio,
-    condition: [era, vocal, isAnyMode_(req) ? '原曲・MVもOK' : ''].filter(String).join('／')
+    condition: [era, vocal, { any: '原曲・MVもOK', original: 'カラオケ以外' }[songMode_(req)] || ''].filter(String).join('／')
   };
 }
 
@@ -977,9 +977,26 @@ function tabiLine_(req, sess) {
   };
 }
 
-/** 曲の種類：'any' = 原曲・MVなどカラオケ用でない曲もOK／それ以外 = カラオケ音源（従来どおり） */
+/** 曲の種類
+ *  'karaoke'（既定）= カラオケ音源
+ *  'any'            = 原曲・MVなどカラオケ用でない曲もOK
+ *  'original'       = カラオケ曲を除く（原曲・MV・ライブだけ） */
+function songMode_(req) {
+  const m = String((req && req.songMode) || '');
+  return m === 'any' || m === 'original' ? m : 'karaoke';
+}
+/** カラオケ以外もOK（any・original の両方） */
 function isAnyMode_(req) {
-  return String((req && req.songMode) || '') === 'any';
+  return songMode_(req) !== 'karaoke';
+}
+/** カラオケ曲を除くモード */
+function isOriginalMode_(req) {
+  return songMode_(req) === 'original';
+}
+/** カラオケ動画らしいタイトル・チャンネル名 */
+const KARAOKE_RE_ = /カラオケ|からおけ|karaoke|off\s*vocal|オフボーカル|instrumental|インスト|歌詞付き|ガイドメロディ|joysound|dam\s*channel|pianoforte/i;
+function isKaraokeVideo_(title, channel) {
+  return KARAOKE_RE_.test(String(title || '') + ' ' + String(channel || ''));
 }
 
 /* ---------------------------------------------------------
@@ -1007,7 +1024,10 @@ function aiPickSongs_(req, sess) {
     + '・キーワードの中に年代やボーカルの指定が含まれていれば、そちらを優先する\n'
     + '・キーワードが特定の曲名なら、その曲を1曲目にし、残りは雰囲気の近い曲にする\n'
     + '・キーワードが歌手名なら、その歌手の代表曲を中心にする\n'
-    + (any
+    + (isOriginalMode_(req)
+      ? '・原曲（本人の歌声入り）や公式MV・ライブ映像で聴いて楽しむ曲として選ぶ。カラオケ向けかどうかは考えない\n'
+        + '・YouTubeで本人の公式MVや原曲の音源が見つかりやすい曲を優先する\n'
+      : any
       ? '・カラオケ音源が無い曲でもよい。洋楽・アニメ/ゲーム曲・映画音楽・クラシック・インストゥルメンタル（歌なし）も、条件に合えば選んでよい\n'
         + '・YouTubeで公式MVや原曲の音源が見つかりやすい曲を優先する\n'
       : '・YouTubeでカラオケ音源が見つかりやすい有名曲を優先する\n')
@@ -1052,7 +1072,7 @@ function aiPickSongs_(req, sess) {
     return true;
   }).slice(0, count);
 
-  return { ok: true, songs: songs, mode: any ? 'any' : 'karaoke', condition: [era, vocal, keyword].filter(String).join('／') };
+  return { ok: true, songs: songs, mode: songMode_(req), condition: [era, vocal, keyword].filter(String).join('／') };
 }
 
 /** 曲名＋歌手名からカラオケ動画を探す（1回で最大10曲） */
@@ -1061,7 +1081,7 @@ function resolveVideos_(req, sess) {
     return { title: clip_(String(s.title || '').trim(), 120), artist: clip_(String(s.artist || '').trim(), 80) };
   }).filter(function (s) { return s.title; });
   if (!songs.length) throw appError_('曲が指定されていません');
-  ytResolve_(songs, isAnyMode_(req));
+  ytResolve_(songs, songMode_(req));
   return { ok: true, songs: songs };
 }
 
@@ -1077,7 +1097,7 @@ function addSongsToMylist_(req, sess) {
   }).filter(function (s) { return s.title; });
   if (!items.length) throw appError_('登録する曲を選んでください');
 
-  ytResolve_(items, isAnyMode_(req));
+  ytResolve_(items, songMode_(req));
 
   const lock = LockService.getScriptLock();
   lock.waitLock(15000);
@@ -1117,20 +1137,32 @@ function addSongsToMylist_(req, sess) {
  * YouTube 検索
  * ------------------------------------------------------- */
 /** songs[i].videoId が空のものだけ並列検索して埋める
- *  anyMode=true（原曲・MVもOK）なら「カラオケ」を付けずに曲名＋歌手名で探す */
-function ytResolve_(songs, anyMode) {
+ *  mode='karaoke'  … 曲名＋歌手名＋「カラオケ」で探す（従来どおり）
+ *  mode='any'      … 「カラオケ」を付けずに曲名＋歌手名で探す
+ *  mode='original' … 「カラオケ」を除外して検索し、カラオケらしい動画は飛ばして選ぶ */
+function ytResolve_(songs, mode) {
+  if (mode === true) mode = 'any';
+  if (mode !== 'any' && mode !== 'original') mode = 'karaoke';
   const key = prop_('YOUTUBE_API_KEY');
   if (!key) throw appError_('YOUTUBE_API_KEY が未設定です（管理者向け）');
   const targets = songs.filter(function (s) { return !s.videoId; });
   if (!targets.length) return songs;
   const resps = UrlFetchApp.fetchAll(targets.map(function (s) {
-    const q = s.title + ' ' + (s.artist || '') + (anyMode ? '' : ' カラオケ');
-    return { url: ytSearchUrl_(q.trim(), 1, key), muteHttpExceptions: true };
+    const base = (s.title + ' ' + (s.artist || '')).trim();
+    if (mode === 'original') {
+      // 検索ユニットは件数によらず同じなので、候補を多めに取ってカラオケ動画を除く
+      return { url: ytSearchUrl_(base + ' -カラオケ -karaoke', 6, key), muteHttpExceptions: true };
+    }
+    return { url: ytSearchUrl_(mode === 'any' ? base : base + ' カラオケ', 1, key), muteHttpExceptions: true };
   }));
   resps.forEach(function (r, i) {
     if (r.getResponseCode() !== 200) return;
-    const items = JSON.parse(r.getContentText()).items || [];
-    if (items[0] && items[0].id && items[0].id.videoId) {
+    const items = (JSON.parse(r.getContentText()).items || []).filter(function (it) {
+      if (!it.id || !it.id.videoId) return false;
+      if (mode !== 'original') return true;
+      return !isKaraokeVideo_(decodeHtml_(it.snippet.title), decodeHtml_(it.snippet.channelTitle));
+    });
+    if (items[0]) {
       targets[i].videoId = items[0].id.videoId;
       targets[i].videoTitle = decodeHtml_(items[0].snippet.title);
     }
@@ -1145,8 +1177,9 @@ function searchVideos_(req) {
   if (!key) throw appError_('YOUTUBE_API_KEY が未設定です（管理者向け）');
   // karaoke 指定が無い古い画面からの呼び出しは、曲の種類（songMode）で判断
   const karaoke = (req.karaoke === undefined || req.karaoke === null) ? !isAnyMode_(req) : !!req.karaoke;
-  const query = karaoke ? q + ' カラオケ' : q;
-  const res = UrlFetchApp.fetch(ytSearchUrl_(query, 12, key), { muteHttpExceptions: true });
+  const original = isOriginalMode_(req);
+  const query = original ? q + ' -カラオケ -karaoke' : karaoke ? q + ' カラオケ' : q;
+  const res = UrlFetchApp.fetch(ytSearchUrl_(query, original ? 20 : 12, key), { muteHttpExceptions: true });
   const data = JSON.parse(res.getContentText());
   if (res.getResponseCode() !== 200) {
     throw appError_('YouTube検索に失敗しました：' + (data.error && data.error.message ? data.error.message : res.getResponseCode()));
@@ -1157,7 +1190,9 @@ function searchVideos_(req) {
       title: decodeHtml_(it.snippet.title),
       channel: decodeHtml_(it.snippet.channelTitle)
     };
-  });
+  }).filter(function (it) {
+    return !original || !isKaraokeVideo_(it.title, it.channel);
+  }).slice(0, 12);
   return { ok: true, items: items };
 }
 
