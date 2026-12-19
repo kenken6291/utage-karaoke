@@ -5,13 +5,13 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#2A0E22">
   <!-- 画面のバージョン：更新したら content と下の ?v= をそろえて上げる -->
-  <meta name="app-version" content="1.9.0" data-updated="2026-12-13">
+  <meta name="app-version" content="1.10.0" data-updated="2026-12-19">
   <title>UTAGE — YouTubeカラオケ</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Mochiy+Pop+One&family=Zen+Kaku+Gothic+New:wght@400;500;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css?v=1.9.0">
+  <link rel="stylesheet" href="style.css?v=1.10.0">
 </head>
 <body>
 
@@ -20,6 +20,7 @@
   <div class="auth-card">
     <h1 class="logo"><span class="telop-text is-wipe" data-text="UTAGE" style="--dur:1.6s">UTAGE</span></h1>
     <p class="tagline">YouTubeで歌って、AIが盛り上げる。</p>
+    <p class="ver-badge" data-version-badge title="画面のバージョン（更新日）"></p>
 
     <section id="view-login" class="view">
       <form id="form-login" class="space-y-4" novalidate>
@@ -148,6 +149,7 @@
       </label>
       <span id="nick" class="nick"></span>
       <button id="btn-help" class="btn btn-sm">使い方</button>
+      <button id="btn-change-pw" class="btn btn-sm btn-ghost">パスワード変更</button>
       <button id="btn-logout" class="btn btn-sm btn-ghost">ログアウト</button>
     </div>
   </header>
@@ -698,6 +700,38 @@
   </form>
 </dialog>
 
+<!-- パスワード変更 -->
+<dialog id="dlg-password" class="dlg" aria-labelledby="pw-title">
+  <form id="form-change-pw" class="space-y-4" novalidate>
+    <h2 id="pw-title" class="dlg-title">パスワード変更</h2>
+    <p class="hint">新しいパスワードは英字と数字を含む8文字以上にしてください。変更すると、登録メールアドレスにお知らせが届きます。</p>
+    <input type="email" name="username" autocomplete="username" hidden>
+    <label class="field">現在のパスワード
+      <span class="pw-wrap">
+        <input type="password" name="current" required autocomplete="current-password">
+        <button type="button" class="pw-toggle" aria-label="パスワードを表示"></button>
+      </span>
+    </label>
+    <label class="field">新しいパスワード
+      <span class="pw-wrap">
+        <input type="password" name="pw1" required minlength="8" autocomplete="new-password">
+        <button type="button" class="pw-toggle" aria-label="パスワードを表示"></button>
+      </span>
+    </label>
+    <label class="field">新しいパスワード（もう一度）
+      <span class="pw-wrap">
+        <input type="password" name="pw2" required minlength="8" autocomplete="new-password">
+        <button type="button" class="pw-toggle" aria-label="パスワードを表示"></button>
+      </span>
+    </label>
+    <p class="hint">現在のパスワードを忘れた場合は、ログアウトしてログイン画面の「パスワードを忘れた」から再発行してください。</p>
+    <div class="dlg-actions">
+      <button type="button" class="btn btn-ghost" data-close>キャンセル</button>
+      <button type="submit" class="btn btn-primary">変更する</button>
+    </div>
+  </form>
+</dialog>
+
 <!-- 送る（LINEなど） -->
 <dialog id="dlg-share" class="dlg" aria-labelledby="share-title">
   <div class="space-y-4">
@@ -868,9 +902,9 @@
 
 <div id="toast" class="toast" role="status" hidden></div>
 
-<script src="config.js?v=1.9.0"></script>
-<script src="app.js?v=1.9.0"></script>
-<script src="tabi.js?v=1.9.0"></script>
+<script src="config.js?v=1.10.0"></script>
+<script src="app.js?v=1.10.0"></script>
+<script src="tabi.js?v=1.10.0"></script>
 <script src="https://www.youtube.com/iframe_api"></script>
 </body>
 </html>

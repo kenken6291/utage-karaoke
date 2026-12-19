@@ -246,6 +246,9 @@ function renderVersion() {
   if (versionInfo.server && minor(versionInfo.server) !== minor(APP_VERSION)) {
     warn = `<span class="ver-warn">画面とサーバーのバージョンが違います。GASを「新バージョン」で再デプロイしたか、ブラウザの再読み込みで最新の画面になっているか確認してください。</span>`;
   }
+  $$('[data-version-badge]').forEach(el => {
+    el.textContent = `Ver. ${APP_VERSION}${APP_UPDATED ? `（${APP_UPDATED} 更新）` : ''}`;
+  });
   $$('[data-version]').forEach(el => {
     el.innerHTML = `UTAGE　${esc(front)}　／　${esc(server)}　／　${esc(modelText())}${warn}`;
   });
@@ -332,6 +335,7 @@ function clearSession() {
 }
 
 function forceLogout(msg) {
+  $$('dialog[open]').forEach(d => d.close());
   stopEverything();
   clearSession();
   showAuth('view-login');
@@ -434,6 +438,32 @@ function bindAuth() {
   });
 
   $('#btn-reset-cancel').addEventListener('click', logout);
+
+  // ログイン中のパスワード変更
+  $('#form-change-pw').addEventListener('submit', async e => {
+    e.preventDefault();
+    const f = e.target;
+    const cur = f.current.value, pw1 = f.pw1.value, pw2 = f.pw2.value;
+    if (!cur) return toast('現在のパスワードを入力してください', 'error');
+    if (pw1 !== pw2) return toast('新しいパスワードが2つで一致しません', 'error');
+    if (pw1.length < 8 || !/[A-Za-z]/.test(pw1) || !/\d/.test(pw1)) {
+      return toast('新しいパスワードは英字と数字を含む8文字以上にしてください', 'error');
+    }
+    if (pw1 === cur) return toast('新しいパスワードは現在のものと違うものにしてください', 'error');
+    setBusy(f, true, '変更中…');
+    try {
+      const r = await api('changePassword', { currentPassword: cur, newPassword: pw1 });
+      if (r.profile) { state.profile = r.profile; saveSession(); }
+      f.reset();
+      $('#dlg-password').close();
+      toast(r.message || 'パスワードを変更しました');
+    } catch (err) {
+      if ($('#dlg-password').open) toast(err.message, 'error');
+      f.current.value = '';
+    } finally {
+      setBusy(f, false);
+    }
+  });
 
   // 規約への同意（新規登録フォーム・既存会員の再同意）
   $$('.agree').forEach(box => {
@@ -2976,6 +3006,14 @@ function bindApp() {
   bindOuting();
   bindShare();
   $('#btn-help').addEventListener('click', () => openDialog('#dlg-help'));
+  $('#btn-change-pw').addEventListener('click', () => {
+    const f = $('#form-change-pw');
+    f.reset();
+    f.username.value = state.profile?.email || '';
+    openDialog('#dlg-password');
+    setTimeout(() => f.current.focus(), 50);
+  });
+  $('#dlg-password').addEventListener('close', () => $('#form-change-pw').reset());
   $$('dialog [data-close]').forEach(b => b.addEventListener('click', () => b.closest('dialog').close()));
   // ダイアログの外側（背景）をタップしたら閉じる（入力フォームのダイアログは除く）
   $$('#dlg-help, #dlg-terms, #dlg-share').forEach(d => d.addEventListener('click', e => { if (e.target === d) d.close(); }));

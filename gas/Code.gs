@@ -29,8 +29,8 @@
 
 const APP_NAME = 'UTAGE';
 // サーバー側のバージョン：Code.gs を直したら上げて「新バージョン」で再デプロイ
-const APP_VERSION = '1.9.0';
-const APP_UPDATED = '2026-12-13';
+const APP_VERSION = '1.10.0';
+const APP_UPDATED = '2026-12-19';
 // 指定なし・該当なしの時に使う汎用の最新モデル（先頭から順に試す）
 //   gemini-flash-latest : Googleが常に最新の汎用モデルへ差し替えるエイリアス
 //   gemini-4-hydrogen   : 2026年11月時点の汎用最新モデル（日々の暮らしをサポート）
@@ -126,6 +126,7 @@ function doPost(e) {
     me: me_,
     logout: logout_,
     setPassword: setPassword_,
+    changePassword: changePassword_,
     updateProfile: updateProfile_,
     listFavorites: listFavorites_,
     saveFavorite: saveFavorite_,
@@ -328,6 +329,73 @@ function setPassword_(req, sess) {
   }
   updateSession_(sess, { mustReset: false });
   return { ok: true, profile: profile_(u), needTerms: !!sess.needTerms };
+}
+
+/**
+ * ログイン中のパスワード変更（現在のパスワードの確認つき）
+ *  - 現在のパスワードを MAX_FAIL 回まちがえるとロックしてログアウト
+ */
+function changePassword_(req, sess) {
+  const cur = String(req.currentPassword || '');
+  const pw = String(req.newPassword || '');
+  if (!cur) throw appError_('現在のパスワードを入力してください');
+  if (pw.length < 8 || !/[A-Za-z]/.test(pw) || !/\d/.test(pw)) {
+    throw appError_('新しいパスワードは英字と数字を含む8文字以上にしてください');
+  }
+  if (pw === cur) throw appError_('新しいパスワードは現在のものと違うものにしてください');
+
+  const lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  let u;
+  try {
+    const f = findUser_(sess.email);
+    if (!f.user) throw appError_('ユーザーが見つかりません', 'SESSION_EXPIRED');
+    u = f.user;
+    const now = new Date();
+    if (u.lockedUntil && new Date(u.lockedUntil) > now) {
+      throw appError_('ロック中のため変更できません。時間をおいて、もう一度ログインしてください', 'SESSION_EXPIRED');
+    }
+    if (hash_(cur, String(u.salt)) !== String(u.passwordHash)) {
+      u.failCount = Number(u.failCount || 0) + 1;
+      if (u.failCount >= MAX_FAIL) {
+        u.lockedUntil = new Date(now.getTime() + LOCK_MINUTES * 60000);
+        u.failCount = 0;
+        u.updatedAt = now;
+        writeUser_(f.sh, f.rowNum, u);
+        CacheService.getScriptCache().remove('sess_' + sess.token);
+        throw appError_('現在のパスワードを' + MAX_FAIL + '回まちがえたため、' + LOCK_MINUTES + '分間ロックしてログアウトしました', 'SESSION_EXPIRED');
+      }
+      u.updatedAt = now;
+      writeUser_(f.sh, f.rowNum, u);
+      throw appError_('現在のパスワードが違います（あと' + (MAX_FAIL - u.failCount) + '回でロックされます）');
+    }
+    const salt = newSalt_();
+    Object.assign(u, {
+      passwordHash: hash_(pw, salt), salt: salt, status: STATUS.ACTIVE, mustReset: false,
+      failCount: 0, lockedUntil: '', updatedAt: now
+    });
+    writeUser_(f.sh, f.rowNum, u);
+  } finally {
+    lock.releaseLock();
+  }
+  sendPasswordChangedMail_(sess.email, u.nickname);
+  return { ok: true, profile: profile_(u), message: 'パスワードを変更しました' };
+}
+
+/** パスワード変更のお知らせメール（失敗しても変更自体は成功扱い） */
+function sendPasswordChangedMail_(email, nickname) {
+  try {
+    MailApp.sendEmail({
+      to: email,
+      subject: '【' + APP_NAME + '】パスワードを変更しました',
+      body: (nickname || '会員') + ' さん\n\n' + APP_NAME + ' のパスワードを変更しました（' +
+        Utilities.formatDate(new Date(), 'Asia/Tokyo', 'yyyy/MM/dd HH:mm') + '）。\n\n' +
+        'お心当たりがない場合は、ログイン画面の「パスワードを忘れた」から仮パスワードを再発行し、パスワードを設定し直してください。\n',
+      name: 'UTAGE カラオケ'
+    });
+  } catch (err) {
+    console.warn('sendPasswordChangedMail_', err);
+  }
 }
 
 function me_(req, sess) {

@@ -843,6 +843,12 @@ input[type="range"] { accent-color: var(--amber); height: 28px; }
 .version { margin: 0; font-size: 0.78rem; color: var(--mute); line-height: 1.6; }
 .version .ver-warn { display: block; color: var(--amber); }
 .version-auth { margin-top: 22px; text-align: center; }
+.ver-badge {
+  display: table; margin: -18px auto 22px; padding: 3px 12px; border-radius: 999px;
+  font-size: 0.8rem; font-weight: 700; letter-spacing: 0.04em; color: var(--amber);
+  border: 1px solid currentColor; background: rgba(0, 0, 0, 0.25);
+}
+.ver-badge:empty { display: none; }
 .app-footer {
   max-width: 1360px;
   margin: 0 auto;
